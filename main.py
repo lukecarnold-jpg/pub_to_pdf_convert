@@ -497,7 +497,7 @@ class PublisherPdfGui(tk.Tk):
         self.output_mode = tk.StringVar(value="same_folder")
         self.output_folder = tk.StringVar(value="")
 
-        self.recursive = tk.BooleanVar(value=True)
+        self.include_subfolders = tk.BooleanVar(value=True)
         self.overwrite_existing = tk.BooleanVar(value=False)
         self.include_document_properties = tk.BooleanVar(value=True)
         self.use_pdfa = tk.BooleanVar(value=False)
@@ -547,7 +547,7 @@ class PublisherPdfGui(tk.Tk):
         ttk.Checkbutton(
             manual_row,
             text="Include subfolders when adding folders",
-            variable=self.recursive,
+            variable=self.include_subfolders,
         ).pack(side=tk.LEFT, padx=(12, 0))
 
         ttk.Button(
@@ -611,7 +611,7 @@ class PublisherPdfGui(tk.Tk):
         ttk.Checkbutton(
             bulk_options_row,
             text="Include subfolders",
-            variable=self.recursive,
+            variable=self.include_subfolders,
         ).pack(side=tk.LEFT)
 
         ttk.Checkbutton(
@@ -901,7 +901,7 @@ class PublisherPdfGui(tk.Tk):
         added = 0
 
         try:
-            for path in iter_pub_files(source_folder, self.recursive.get()):
+            for path in iter_pub_files(source_folder, self.include_subfolders.get()):
                 if self.add_path(path):
                     added += 1
         except Exception as exc:
@@ -1051,7 +1051,7 @@ class PublisherPdfGui(tk.Tk):
         added = 0
 
         try:
-            for path in iter_pub_files(source_folder, self.recursive.get()):
+            for path in iter_pub_files(source_folder, self.include_subfolders.get()):
                 if self.add_path(path):
                     added += 1
         except Exception as exc:
@@ -1078,7 +1078,7 @@ class PublisherPdfGui(tk.Tk):
         self.log_line("--- Bulk folder loaded ---")
         self.log_line(f"Input folder: {source_folder}")
         self.log_line(f"Output folder: {output_folder}")
-        self.log_line(f"Include subfolders: {'ON' if self.recursive.get() else 'OFF'}")
+        self.log_line(f"Include subfolders: {'ON' if self.include_subfolders.get() else 'OFF'}")
         self.log_line(
             f"Preserve subfolder structure: "
             f"{'ON' if self.preserve_subfolders.get() else 'OFF'}"
