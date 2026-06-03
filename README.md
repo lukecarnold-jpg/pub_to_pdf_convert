@@ -76,6 +76,7 @@ The build script will also create `C:\Dev` if it does not already exist.
 
 - The exe must be run on Windows.
 - Microsoft Publisher must be installed on the target machine.
+- The target machine does not need Python installed; the bundled executable includes the Python runtime.
 - The build should be performed on the same platform/architecture as the target machine.
 
 ## Notes
