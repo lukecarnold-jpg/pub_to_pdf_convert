@@ -65,8 +65,10 @@ build_exe.bat
 3. After the build finishes, the executable will be available at:
 
 ```powershell
-dist\pub_to_pdf_convert.exe
+C:\Dev\pub_to_pdf_convert.exe
 ```
+
+The build script will also create `C:\Dev` if it does not already exist.
 
 ### Notes for the EXE
 
