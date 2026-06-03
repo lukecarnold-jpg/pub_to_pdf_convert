@@ -28,8 +28,8 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 ## Installation
 
 ```powershell
-cd C:\Users\lukec\PycharmProjects\Pub_to_pdf\pub_to_pdf_convert
-py -m pip install pywin32
+cd path\to\pub_to_pdf_convert
+python -m pip install pywin32
 ```
 
 ## Usage
