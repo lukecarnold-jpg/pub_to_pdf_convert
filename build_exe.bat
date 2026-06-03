@@ -30,10 +30,24 @@ echo.
 echo Building portable single-file EXE...
 python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com main.py
 
+if errorlevel 1 (
+    echo.
+    echo ERROR: PyInstaller build failed.
+    pause
+    exit /b 1
+)
+
 if not exist "Release" (
     mkdir "Release"
 )
 copy /Y "dist\pub_to_pdf_convert.exe" "Release\pub_to_pdf_convert.exe"
+
+if not exist "Release\pub_to_pdf_convert.exe" (
+    echo.
+    echo ERROR: The executable could not be placed in the Release folder. Check your Antivirus.
+    pause
+    exit /b 1
+)
 
 echo.
 echo Build complete.
