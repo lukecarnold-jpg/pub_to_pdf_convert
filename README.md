@@ -46,6 +46,34 @@ py main.py
 4. Optionally load a bulk source folder and output folder for batch conversion.
 5. Click **Convert to PDF** to start.
 
+## Building a Portable EXE
+
+A standalone Windows executable can be created using `pyinstaller`.
+
+1. Install build dependencies:
+
+```powershell
+py -m pip install -r requirements.txt
+```
+
+2. Build the executable:
+
+```powershell
+build_exe.bat
+```
+
+3. After the build finishes, the executable will be available at:
+
+```powershell
+dist\pub_to_pdf_convert.exe
+```
+
+### Notes for the EXE
+
+- The exe must be run on Windows.
+- Microsoft Publisher must be installed on the target machine.
+- The build should be performed on the same platform/architecture as the target machine.
+
 ## Notes
 
 - The app uses late-bound COM automation through `pywin32`, so Publisher must be installed and accessible on the system.

@@ -1,0 +1,23 @@
+@echo off
+setlocal
+
+echo Installing build dependencies...
+py -m pip install --upgrade pyinstaller
+
+echo Building portable executable...
+py -m pyinstaller --onefile --windowed --noconfirm --clean \
+    --name pub_to_pdf_convert \
+    --hidden-import=pythoncom \
+    --hidden-import=pywintypes \
+    --hidden-import=win32com \
+    --hidden-import=win32com.client \
+    main.py
+
+if %ERRORLEVEL% neq 0 (
+    echo Build failed.
+    exit /b %ERRORLEVEL%
+)
+
+echo Build complete.
+echo Output executable: dist\pub_to_pdf_convert.exe
+endlocal
