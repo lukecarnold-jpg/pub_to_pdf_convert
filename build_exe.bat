@@ -1,38 +1,40 @@
 @echo off
 setlocal
 
-:: Ensure the script runs in the project directory (fixes issues if run as Administrator)
 cd /d "%~dp0"
 
+echo Creating virtual environment...
+if not exist .venv (
+    python -m venv .venv
+)
+
+echo Activating virtual environment...
+call .venv\Scripts\activate.bat
+
+echo Updating pip...
+python -m pip install --upgrade pip
+
 echo Installing build dependencies...
-:: Using 'python' instead of 'py' ensures compatibility with virtual environments and portable Python distributions
-python -m pip install --upgrade pyinstaller
+python -m pip install --upgrade pyinstaller pywin32
 
-echo Building portable executable...
-
-set "OUTPUT_DIR=%~dp0Release"
-if not exist "%OUTPUT_DIR%" (
-    echo Creating Release folder...
-    mkdir "%OUTPUT_DIR%"
-)
-
-:: Build into the default 'dist' folder on a single line to prevent hidden trailing-space errors
-python -m pyinstaller --onefile --windowed --noconfirm --clean --name pub_to_pdf_convert --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32com --hidden-import=win32com.client main.py
-
-if %ERRORLEVEL% neq 0 (
-    echo Build failed.
-    exit /b %ERRORLEVEL%
-)
-
-echo Copying executable to Release folder...
-copy /Y "dist\pub_to_pdf_convert.exe" "%OUTPUT_DIR%\pub_to_pdf_convert.exe"
-
-if not exist "%OUTPUT_DIR%\pub_to_pdf_convert.exe" (
-    echo ERROR: The executable was built but could not be placed in the Release folder.
-    echo Please check if Windows Defender or your Antivirus quarantined the file.
+echo.
+echo Testing imports...
+python -c "import tkinter; import pythoncom; import pywintypes; import win32com.client; print('Imports OK')"
+if errorlevel 1 (
+    echo Import test failed.
+    pause
     exit /b 1
 )
 
+echo.
+echo Building portable folder EXE...
+python -m PyInstaller --noconfirm --clean --windowed --onedir --name PublisherToPDF --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com pub_to_pdf_gui.py
+
+echo.
 echo Build complete.
-echo Output executable is ready at: %OUTPUT_DIR%\pub_to_pdf_convert.exe
-endlocal
+echo Your portable app is here:
+echo dist\PublisherToPDF\PublisherToPDF.exe
+echo.
+echo Copy or zip the whole dist\PublisherToPDF folder.
+echo.
+pause
