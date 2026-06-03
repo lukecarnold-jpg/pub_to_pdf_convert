@@ -70,6 +70,8 @@ C:\Dev\pub_to_pdf_convert.exe
 
 The build script will also create `C:\Dev` if it does not already exist.
 
+> The generated `.exe` remains in `C:\Dev` after the build completes, so you can copy it to removable storage or a USB drive.
+
 ### Notes for the EXE
 
 - The exe must be run on Windows.
