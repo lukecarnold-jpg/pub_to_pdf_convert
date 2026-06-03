@@ -5,7 +5,17 @@ cd /d "%~dp0"
 
 echo Creating virtual environment...
 if not exist .venv (
-    python -m venv .venv
+    python -m venv .venv 2>nul
+    if errorlevel 1 (
+        echo 'python' not found in PATH. Falling back to Windows 'py' launcher...
+        py -3 -m venv .venv
+    )
+)
+
+if not exist .venv (
+    echo ERROR: Could not create virtual environment. Please ensure Python is installed.
+    pause
+    exit /b 1
 )
 
 echo Activating virtual environment...
