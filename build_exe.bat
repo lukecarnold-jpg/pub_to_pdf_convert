@@ -27,14 +27,17 @@ if errorlevel 1 (
 )
 
 echo.
-echo Building portable folder EXE...
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name PublisherToPDF --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com pub_to_pdf_gui.py
+echo Building portable single-file EXE...
+python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com main.py
+
+if not exist "Release" (
+    mkdir "Release"
+)
+copy /Y "dist\pub_to_pdf_convert.exe" "Release\pub_to_pdf_convert.exe"
 
 echo.
 echo Build complete.
 echo Your portable app is here:
-echo dist\PublisherToPDF\PublisherToPDF.exe
-echo.
-echo Copy or zip the whole dist\PublisherToPDF folder.
+echo Release\pub_to_pdf_convert.exe
 echo.
 pause
