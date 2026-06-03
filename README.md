@@ -12,11 +12,15 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
+- Can be built as a standalone, portable Windows app (no Python installation required).
 
 ## Requirements
 
+**To run the portable app:**
 - Windows
 - Microsoft Publisher installed
+
+**To run from source or build the executable:**
 - Python 3.11+ (tested with Python 3.14)
 - `pywin32` package
 - `tkinter` (included with standard Python installs on Windows)
@@ -46,9 +50,9 @@ py main.py
 4. Optionally load a bulk source folder and output folder for batch conversion.
 5. Click **Convert to PDF** to start.
 
-## Building a Portable EXE
+## Building the Portable App (EXE)
 
-A standalone Windows executable can be created using `pyinstaller`.
+A standalone, portable Windows executable can be created using `pyinstaller`. This bundles the Python environment and all dependencies into a single `.exe` file.
 
 1. Install build dependencies:
 
@@ -76,7 +80,7 @@ The build script will also create `C:\Dev` if it does not already exist.
 
 - The exe must be run on Windows.
 - Microsoft Publisher must be installed on the target machine.
-- The target machine does not need Python installed; the bundled executable includes the Python runtime.
+- The target machine does not need Python installed; the bundled executable includes the built-in Python environment.
 - The build should be performed on the same platform/architecture as the target machine.
 
 ## Notes
