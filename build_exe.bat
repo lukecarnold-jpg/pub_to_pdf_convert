@@ -5,6 +5,10 @@ echo Installing build dependencies...
 py -m pip install --upgrade pyinstaller
 
 echo Building portable executable...
+if not exist "C:\Dev" (
+    echo Creating output folder C:\Dev...
+    mkdir "C:\Dev"
+)
 py -m pyinstaller --onefile --windowed --noconfirm --clean \
     --name pub_to_pdf_convert \
     --distpath C:\Dev \
