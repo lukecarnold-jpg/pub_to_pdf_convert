@@ -37,7 +37,7 @@ python -m pip install pywin32
 Run the GUI application with:
 
 ```powershell
-py main.py
+python main.py
 ```
 
 ### Workflow
