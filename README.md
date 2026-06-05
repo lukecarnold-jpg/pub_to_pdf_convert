@@ -17,7 +17,8 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Pause and resume batch conversions at any time.
 - Optionally open the output folder automatically when the conversion finishes.
 - Helpful tooltips on UI options for better usability.
-- Modern UI theme support via `sv-ttk` (Sun Valley theme).
+- Modern UI theme support via `sv-ttk` (Sun Valley theme) with a light/dark mode toggle.
+- Manage the queue easily with **Remove selected** and **Clear list** options.
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
 ## Requirements
@@ -58,6 +59,7 @@ python main.py
 5. Select desired output options (quality, print style, PDF/A, etc.).
 6. Check **Open folder when finished** if you want to automatically view the results.
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
+8. Use the **Toggle Theme** button to switch between light and dark modes.
 
 ## Building the Portable App (EXE)
 
@@ -93,6 +95,7 @@ The build script will also create `C:\Dev` if it does not already exist.
 - Microsoft Publisher must be installed on the target machine.
 - The target machine does not need Python installed; the bundled executable includes the built-in Python environment.
 - The build should be performed on the same platform/architecture as the target machine.
+- **Note:** During the build process, PyInstaller creates a `warn-pub_to_pdf_convert.txt` file listing missing modules. This is normal behavior due to conditional cross-platform imports in Python's standard libraries and can be safely ignored.
 
 ## Notes
 
