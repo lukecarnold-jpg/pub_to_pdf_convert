@@ -25,7 +25,7 @@ echo Updating pip...
 python -m pip install --upgrade pip
 
 echo Installing build dependencies...
-python -m pip install --upgrade pyinstaller pywin32
+python -m pip install --upgrade pyinstaller pywin32 sv-ttk
 
 echo.
 echo Testing imports...
@@ -37,8 +37,13 @@ if errorlevel 1 (
 )
 
 echo.
+set "ICON_ARGS="
+if exist "icon.ico" (
+    set "ICON_ARGS=--icon icon.ico --add-data icon.ico;."
+)
+
 echo Building portable single-file EXE...
-python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com main.py
+python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert %ICON_ARGS% --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com --collect-data sv_ttk main.py
 
 if errorlevel 1 (
     echo.

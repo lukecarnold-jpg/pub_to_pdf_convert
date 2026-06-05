@@ -8,10 +8,16 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Include subfolders when adding folders or loading bulk source folders.
 - Save PDFs beside each `.pub` file or in a chosen output folder.
 - Preserve subfolder structure for bulk folder conversion.
+- Sort the file list by clicking on the column headers.
 - Overwrite existing PDFs or automatically create unique filenames.
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
+- Track conversion progress with a detailed progress bar, percentage, elapsed time, and ETA.
+- Pause and resume batch conversions at any time.
+- Optionally open the output folder automatically when the conversion finishes.
+- Helpful tooltips on UI options for better usability.
+- Modern UI theme support via `sv-ttk` (Sun Valley theme).
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
 ## Requirements
@@ -23,13 +29,14 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 **To run from source or build the executable:**
 - Python 3.11+ (tested with Python 3.14)
 - `pywin32` package
+- `sv-ttk` package (optional, for modern UI theme)
 - `tkinter` (included with standard Python installs on Windows)
 
 ## Installation
 
 ```powershell
 cd path\to\pub_to_pdf_convert
-python -m pip install pywin32
+python -m pip install pywin32 sv-ttk
 ```
 
 ## Usage
@@ -48,11 +55,15 @@ python main.py
    - Beside each `.pub` file
    - In a single output folder
 4. Optionally load a bulk source folder and output folder for batch conversion.
-5. Click **Convert to PDF** to start.
+5. Select desired output options (quality, print style, PDF/A, etc.).
+6. Check **Open folder when finished** if you want to automatically view the results.
+7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
 
 ## Building the Portable App (EXE)
 
 A standalone, portable Windows executable can be created using `pyinstaller`. This bundles the Python environment and all dependencies into a single `.exe` file.
+
+> **Tip:** If you place an `icon.ico` file in the source directory before building, it will automatically be used for the executable file and the application window.
 
 1. Install build dependencies:
 

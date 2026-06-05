@@ -4,6 +4,7 @@ import gc
 import os
 import queue
 import sys
+import time
 import threading
 import traceback
 from dataclasses import dataclass
@@ -21,6 +22,11 @@ except ImportError:
     pythoncom = None
     pywintypes = None
     DispatchEx = None
+
+try:
+    import sv_ttk
+except ImportError:
+    sv_ttk = None
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +116,81 @@ def normalize_key(path: Path) -> str:
     Used for comparing paths in a Windows-friendly way.
     """
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def format_time(seconds: float) -> str:
+    """Format seconds into HH:MM:SS or MM:SS."""
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def resource_path(relative_path: str) -> Path:
+    """Get absolute path to resource, works for dev and for PyInstaller."""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+    return Path(base_path) / relative_path
+
+
+class ToolTip:
+    """A simple tooltip implementation for tkinter widgets."""
+
+    def __init__(self, widget: tk.Widget, text: str) -> None:
+        self.widget = widget
+        self.text = text
+        self.tip_window: tk.Toplevel | None = None
+        self.id: str | None = None
+        self.x = self.y = 0
+        self.widget.bind("<Enter>", self.enter)
+        self.widget.bind("<Leave>", self.leave)
+        self.widget.bind("<ButtonPress>", self.leave)
+
+    def enter(self, event=None) -> None:
+        self.schedule()
+
+    def leave(self, event=None) -> None:
+        self.unschedule()
+        self.hidetip()
+
+    def schedule(self) -> None:
+        self.unschedule()
+        self.id = self.widget.after(500, self.showtip)
+
+    def unschedule(self) -> None:
+        id_ = self.id
+        self.id = None
+        if id_:
+            self.widget.after_cancel(id_)
+
+    def showtip(self, event=None) -> None:
+        if self.tip_window or not self.text:
+            return
+        x, y, cx, cy = self.widget.bbox("insert") or (0, 0, 0, 0)
+        x = x + self.widget.winfo_rootx() + 25
+        y = y + cy + self.widget.winfo_rooty() + 25
+        self.tip_window = tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry(f"+{x}+{y}")
+        label = tk.Label(
+            tw,
+            text=self.text,
+            justify=tk.LEFT,
+            background="#ffffe0",
+            relief=tk.SOLID,
+            borderwidth=1,
+        )
+        label.pack(ipadx=1)
+
+    def hidetip(self) -> None:
+        tw = self.tip_window
+        self.tip_window = None
+        if tw:
+            tw.destroy()
 
 
 def iter_pub_files(folder: Path, recursive: bool) -> Iterable[Path]:
@@ -412,12 +493,14 @@ class ConversionWorker(threading.Thread):
         settings: ConversionSettings,
         ui_queue: queue.Queue,
         cancel_event: threading.Event,
+        pause_event: threading.Event,
     ):
         super().__init__(daemon=True)
         self.files = files
         self.settings = settings
         self.ui_queue = ui_queue
         self.cancel_event = cancel_event
+        self.pause_event = pause_event
 
     def emit(self, kind: str, *payload) -> None:
         self.ui_queue.put((kind, *payload))
@@ -437,6 +520,11 @@ class ConversionWorker(threading.Thread):
             self.emit("progress_setup", len(self.files))
 
             for index, source_pub in enumerate(self.files, start=1):
+                while self.pause_event.is_set():
+                    if self.cancel_event.is_set():
+                        raise CancelledError()
+                    time.sleep(0.1)
+
                 if self.cancel_event.is_set():
                     raise CancelledError()
 
@@ -487,11 +575,16 @@ class PublisherPdfGui(tk.Tk):
         self.title("Publisher to PDF Converter")
         self.minsize(1080, 760)
 
+        icon_path = resource_path("icon.ico")
+        if icon_path.exists():
+            self.iconbitmap(str(icon_path))
+
         self.files: list[Path] = []
         self.file_keys: set[str] = set()
 
         self.ui_queue: queue.Queue = queue.Queue()
         self.cancel_event = threading.Event()
+        self.pause_event = threading.Event()
         self.worker: ConversionWorker | None = None
 
         self.output_mode = tk.StringVar(value="same_folder")
@@ -502,6 +595,7 @@ class PublisherPdfGui(tk.Tk):
         self.include_document_properties = tk.BooleanVar(value=True)
         self.use_pdfa = tk.BooleanVar(value=False)
         self.show_publisher_window = tk.BooleanVar(value=False)
+        self.open_output_folder_var = tk.BooleanVar(value=False)
 
         self.intent_label = tk.StringVar(value="Printing - like desktop/copy-shop print")
         self.print_style_label = tk.StringVar(value="One page per sheet")
@@ -512,8 +606,15 @@ class PublisherPdfGui(tk.Tk):
         self.source_root_for_output: Path | None = None
 
         self.status_text = tk.StringVar(value="Add Publisher files to begin.")
+        self.progress_info = tk.StringVar(value="")
+        self.start_time = 0.0
+        self.pause_start = 0.0
+        self.total_paused_time = 0.0
 
         self._build_ui()
+
+        if sv_ttk is not None:
+            sv_ttk.set_theme("dark")
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
@@ -544,11 +645,13 @@ class PublisherPdfGui(tk.Tk):
             command=self.add_folder,
         ).pack(side=tk.LEFT, padx=(8, 0))
 
-        ttk.Checkbutton(
+        incl_sub_chk = ttk.Checkbutton(
             manual_row,
             text="Include subfolders when adding folders",
             variable=self.include_subfolders,
-        ).pack(side=tk.LEFT, padx=(12, 0))
+        )
+        incl_sub_chk.pack(side=tk.LEFT, padx=(12, 0))
+        ToolTip(incl_sub_chk, "When adding a folder, search inside its subfolders too.")
 
         ttk.Button(
             manual_row,
@@ -608,17 +711,21 @@ class PublisherPdfGui(tk.Tk):
         bulk_options_row = ttk.Frame(bulk_frame)
         bulk_options_row.pack(fill=tk.X, pady=(8, 0))
 
-        ttk.Checkbutton(
+        bulk_incl_sub_chk = ttk.Checkbutton(
             bulk_options_row,
             text="Include subfolders",
             variable=self.include_subfolders,
-        ).pack(side=tk.LEFT)
+        )
+        bulk_incl_sub_chk.pack(side=tk.LEFT)
+        ToolTip(bulk_incl_sub_chk, "Search inside subfolders of the input folder.")
 
-        ttk.Checkbutton(
+        bulk_pres_sub_chk = ttk.Checkbutton(
             bulk_options_row,
             text="Preserve subfolder structure in output folder",
             variable=self.preserve_subfolders,
-        ).pack(side=tk.LEFT, padx=(20, 0))
+        )
+        bulk_pres_sub_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(bulk_pres_sub_chk, "Replicate the input folder's structure in the output directory.")
 
         ttk.Button(
             bulk_options_row,
@@ -645,9 +752,21 @@ class PublisherPdfGui(tk.Tk):
             height=12,
         )
 
-        self.tree.heading("file", text="Publisher file")
-        self.tree.heading("folder", text="Folder")
-        self.tree.heading("status", text="Status")
+        self.tree.heading(
+            "file",
+            text="Publisher file",
+            command=lambda c="file": self._sort_treeview(c, False),
+        )
+        self.tree.heading(
+            "folder",
+            text="Folder",
+            command=lambda c="folder": self._sort_treeview(c, False),
+        )
+        self.tree.heading(
+            "status",
+            text="Status",
+            command=lambda c="status": self._sort_treeview(c, False),
+        )
 
         self.tree.column("file", width=280, anchor=tk.W)
         self.tree.column("folder", width=620, anchor=tk.W)
@@ -670,21 +789,25 @@ class PublisherPdfGui(tk.Tk):
         output_row = ttk.Frame(options)
         output_row.pack(fill=tk.X)
 
-        ttk.Radiobutton(
+        same_folder_radio = ttk.Radiobutton(
             output_row,
             text="Save PDFs beside each .pub file",
             variable=self.output_mode,
             value="same_folder",
             command=self._sync_output_controls,
-        ).pack(side=tk.LEFT)
+        )
+        same_folder_radio.pack(side=tk.LEFT)
+        ToolTip(same_folder_radio, "Each PDF will be saved in the same folder as its original Publisher file.")
 
-        ttk.Radiobutton(
+        chosen_folder_radio = ttk.Radiobutton(
             output_row,
             text="Save all PDFs in this folder:",
             variable=self.output_mode,
             value="chosen_folder",
             command=self._sync_output_controls,
-        ).pack(side=tk.LEFT, padx=(20, 6))
+        )
+        chosen_folder_radio.pack(side=tk.LEFT, padx=(20, 6))
+        ToolTip(chosen_folder_radio, "All PDFs will be saved into the single folder chosen below.")
 
         self.output_entry = ttk.Entry(
             output_row,
@@ -712,6 +835,7 @@ class PublisherPdfGui(tk.Tk):
             width=38,
         )
         self.intent_combo.pack(side=tk.LEFT, padx=(6, 16))
+        ToolTip(self.intent_combo, "Select the quality and file size balance for the output PDF.")
 
         ttk.Label(format_row, text="Print style:").pack(side=tk.LEFT)
 
@@ -723,33 +847,42 @@ class PublisherPdfGui(tk.Tk):
             width=30,
         )
         self.print_style_combo.pack(side=tk.LEFT, padx=(6, 16))
+        ToolTip(self.print_style_combo, "How the pages should be formatted on the output PDF sheets.")
 
         checks = ttk.Frame(options)
         checks.pack(fill=tk.X, pady=(10, 0))
 
-        ttk.Checkbutton(
+        overwrite_chk = ttk.Checkbutton(
             checks,
             text="Overwrite existing PDFs",
             variable=self.overwrite_existing,
-        ).pack(side=tk.LEFT)
+        )
+        overwrite_chk.pack(side=tk.LEFT)
+        ToolTip(overwrite_chk, "Replace existing PDFs. If unchecked, new files will be numbered automatically.")
 
-        ttk.Checkbutton(
+        incl_props_chk = ttk.Checkbutton(
             checks,
             text="Include document properties",
             variable=self.include_document_properties,
-        ).pack(side=tk.LEFT, padx=(20, 0))
+        )
+        incl_props_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(incl_props_chk, "Include metadata such as title and author in the output PDF.")
 
-        ttk.Checkbutton(
+        pdfa_chk = ttk.Checkbutton(
             checks,
             text="PDF/A compatible",
             variable=self.use_pdfa,
-        ).pack(side=tk.LEFT, padx=(20, 0))
+        )
+        pdfa_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(pdfa_chk, "Create a PDF/A compliant document suitable for long-term archiving.")
 
-        ttk.Checkbutton(
+        show_pub_chk = ttk.Checkbutton(
             checks,
             text="Show Publisher window while converting",
             variable=self.show_publisher_window,
-        ).pack(side=tk.LEFT, padx=(20, 0))
+        )
+        show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
 
         action_row = ttk.Frame(root)
         action_row.pack(fill=tk.X, pady=(0, 8))
@@ -761,6 +894,14 @@ class PublisherPdfGui(tk.Tk):
         )
         self.start_btn.pack(side=tk.LEFT)
 
+        self.pause_btn = ttk.Button(
+            action_row,
+            text="Pause",
+            command=self.toggle_pause,
+            state=tk.DISABLED,
+        )
+        self.pause_btn.pack(side=tk.LEFT, padx=(8, 0))
+
         self.stop_btn = ttk.Button(
             action_row,
             text="Stop after current file",
@@ -769,17 +910,42 @@ class PublisherPdfGui(tk.Tk):
         )
         self.stop_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        open_folder_chk = ttk.Checkbutton(
+            action_row,
+            text="Open folder when finished",
+            variable=self.open_output_folder_var,
+        )
+        open_folder_chk.pack(side=tk.LEFT, padx=(16, 0))
+        ToolTip(open_folder_chk, "Automatically open the folder containing the converted PDFs after the batch finishes.")
+
         ttk.Label(
             action_row,
             textvariable=self.status_text,
         ).pack(side=tk.LEFT, padx=(16, 0))
 
+        if sv_ttk is not None:
+            ttk.Button(
+                action_row,
+                text="Toggle Theme",
+                command=self.toggle_theme,
+            ).pack(side=tk.RIGHT, padx=(0, 0))
+
+        progress_frame = ttk.Frame(root)
+        progress_frame.pack(fill=tk.X, pady=(0, 10))
+
         self.progress = ttk.Progressbar(
-            root,
+            progress_frame,
             orient=tk.HORIZONTAL,
             mode="determinate",
         )
-        self.progress.pack(fill=tk.X, pady=(0, 10))
+        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ttk.Label(
+            progress_frame,
+            textvariable=self.progress_info,
+            anchor=tk.E,
+            width=30,
+        ).pack(side=tk.RIGHT, padx=(10, 0))
 
         log_frame = ttk.LabelFrame(root, text="Log", padding=6)
         log_frame.pack(fill=tk.BOTH, expand=True)
@@ -801,6 +967,12 @@ class PublisherPdfGui(tk.Tk):
     # -----------------------------------------------------------------------
     # Basic UI helpers
     # -----------------------------------------------------------------------
+
+    def toggle_theme(self) -> None:
+        if sv_ttk is None:
+            return
+        current_theme = sv_ttk.get_theme()
+        sv_ttk.set_theme("light" if current_theme == "dark" else "dark")
 
     def is_conversion_running(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
@@ -827,6 +999,19 @@ class PublisherPdfGui(tk.Tk):
     # -----------------------------------------------------------------------
     # File list management
     # -----------------------------------------------------------------------
+
+    def _sort_treeview(self, col: str, reverse: bool) -> None:
+        """Sort treeview content when clicking on a column header."""
+        data = [(self.tree.set(child, col), child) for child in self.tree.get_children("")]
+
+        # Sort based on column data, case-insensitively
+        data.sort(key=lambda t: str(t[0]).lower(), reverse=reverse)
+
+        for index, (_, child) in enumerate(data):
+            self.tree.move(child, "", index)
+
+        # Reverse the sort direction for the next click
+        self.tree.heading(col, command=lambda c=col: self._sort_treeview(c, not reverse))
 
     def add_path(self, path: Path) -> bool:
         path = path.resolve()
@@ -1173,8 +1358,14 @@ class PublisherPdfGui(tk.Tk):
                 self.tree.item(key, values=values)
 
         self.cancel_event.clear()
+        self.pause_event.clear()
+        self.total_paused_time = 0.0
+        self.pause_start = 0.0
         self.progress.configure(value=0, maximum=len(self.files))
+        self.progress_info.set("")
+        self.start_time = time.time()
         self.start_btn.configure(state=tk.DISABLED)
+        self.pause_btn.configure(state=tk.NORMAL, text="Pause")
         self.stop_btn.configure(state=tk.NORMAL)
         self.status_text.set("Converting...")
         self.log_line("--- Conversion started ---")
@@ -1184,13 +1375,30 @@ class PublisherPdfGui(tk.Tk):
             settings,
             self.ui_queue,
             self.cancel_event,
+            self.pause_event,
         )
         self.worker.start()
 
     def stop_conversion(self) -> None:
         self.cancel_event.set()
+        self.pause_event.clear()  # Ensure the worker is unblocked if paused
         self.status_text.set("Will stop after the current file finishes.")
         self.stop_btn.configure(state=tk.DISABLED)
+        self.pause_btn.configure(state=tk.DISABLED)
+
+    def toggle_pause(self) -> None:
+        if self.pause_event.is_set():
+            self.pause_event.clear()
+            self.total_paused_time += time.time() - self.pause_start
+            self.pause_btn.configure(text="Pause")
+            self.status_text.set("Converting...")
+            self.log_line("--- Conversion resumed ---")
+        else:
+            self.pause_event.set()
+            self.pause_start = time.time()
+            self.pause_btn.configure(text="Resume")
+            self.status_text.set("Paused. Click Resume to continue.")
+            self.log_line("--- Conversion paused ---")
 
     # -----------------------------------------------------------------------
     # Worker-to-GUI message handling
@@ -1213,9 +1421,29 @@ class PublisherPdfGui(tk.Tk):
                 if kind == "progress_setup":
                     total = message[1]
                     self.progress.configure(maximum=total, value=0)
+                    self.progress_info.set("0%")
 
                 elif kind == "progress":
-                    self.progress.configure(value=message[1])
+                    current = message[1]
+                    total = float(self.progress.cget("maximum") or 0)
+                    self.progress.configure(value=current)
+
+                    if total > 0:
+                        percent = int((current / total) * 100)
+                        
+                        current_time = time.time()
+                        active_pause = (current_time - self.pause_start) if self.pause_event.is_set() else 0.0
+                        elapsed = current_time - self.start_time - self.total_paused_time - active_pause
+                        elapsed = max(0.0, elapsed)
+                        
+                        if current > 0 and current < total:
+                            est_total = elapsed / (current / total)
+                            remaining = est_total - elapsed
+                            time_str = f"{format_time(elapsed)} (ETA: {format_time(remaining)})"
+                        else:
+                            time_str = f"{format_time(elapsed)}"
+                            
+                        self.progress_info.set(f"{percent}%  |  {time_str}")
 
                 elif kind == "file_status":
                     self._set_file_status(message[1], message[2])
@@ -1251,6 +1479,9 @@ class PublisherPdfGui(tk.Tk):
                             f"--- Finished. {succeeded} succeeded, {failed} failed. ---"
                         )
 
+                        if succeeded > 0 and self.open_output_folder_var.get():
+                            self._open_output_folder()
+
                     self._finish_ui()
 
         except queue.Empty:
@@ -1261,8 +1492,24 @@ class PublisherPdfGui(tk.Tk):
 
     def _finish_ui(self) -> None:
         self.start_btn.configure(state=tk.NORMAL)
+        self.pause_btn.configure(state=tk.DISABLED, text="Pause")
         self.stop_btn.configure(state=tk.DISABLED)
         self.worker = None
+
+    def _open_output_folder(self) -> None:
+        try:
+            if self.output_mode.get() == "chosen_folder":
+                folder = self.output_folder.get().strip()
+            else:
+                if self.files:
+                    folder = str(self.files[0].parent)
+                else:
+                    return
+
+            if folder and os.path.exists(folder):
+                os.startfile(folder)
+        except Exception as exc:
+            self.log_line(f"Could not open output folder: {exc}")
 
 
 def main() -> int:
