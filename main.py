@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import importlib
 import os
 import queue
 import sys
@@ -24,7 +25,7 @@ except ImportError:
     DispatchEx = None
 
 try:
-    import sv_ttk
+    sv_ttk = importlib.import_module("sv_ttk")
 except ImportError:
     sv_ttk = None
 
