@@ -38,6 +38,36 @@ except ImportError:
     sv_ttk = None
 
 
+def apply_sv_ttk_theme(theme: str) -> None:
+    """Apply an sv_ttk theme if the installed version supports it."""
+    if sv_ttk is None:
+        return
+
+    theme_setter = getattr(sv_ttk, "set_theme", None)
+    if not callable(theme_setter):
+        return
+
+    try:
+        theme_setter(theme)
+    except Exception:
+        pass
+
+
+def get_sv_ttk_theme() -> str | None:
+    """Return the current sv_ttk theme if the API supports it."""
+    if sv_ttk is None:
+        return None
+
+    theme_getter = getattr(sv_ttk, "get_theme", None)
+    if not callable(theme_getter):
+        return None
+
+    try:
+        return theme_getter()
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Microsoft Publisher constants.
 #
@@ -690,8 +720,8 @@ class PublisherPdfGui(tk.Tk):
         # Apply theme if ttkbootstrap is available
         if HAS_TTKBOOTSTRAP:
             self._apply_ttkbootstrap_theme()
-        elif sv_ttk is not None:
-            sv_ttk.set_theme("dark")
+        else:
+            apply_sv_ttk_theme("dark")
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
@@ -1065,11 +1095,13 @@ class PublisherPdfGui(tk.Tk):
                 "Theme switching with ttkbootstrap is available.\n"
                 "Supported themes: darkly, flatly, litera, minty, solar, superhero",
             )
-        elif sv_ttk is None:
             return
-        else:
-            current_theme = sv_ttk.get_theme()
-            sv_ttk.set_theme("light" if current_theme == "dark" else "dark")
+
+        current_theme = get_sv_ttk_theme()
+        if current_theme is None:
+            return
+
+        apply_sv_ttk_theme("light" if current_theme == "dark" else "dark")
 
     def is_conversion_running(self) -> bool:
         return self.worker is not None and self.worker.is_alive()

@@ -1,7 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_submodules
 
+datas = []
 hiddenimports = ['pythoncom', 'pywintypes', 'win32com.client', 'win32com.client.dynamic']
+datas += collect_data_files('sv_ttk')
 hiddenimports += collect_submodules('win32com')
 
 
@@ -9,7 +12,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
