@@ -60,7 +60,7 @@ python main.py
 5. Select desired output options (quality, print style, PDF/A, etc.).
 6. Check **Open folder when finished** if you want to automatically view the results.
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
-8. Use the **Toggle Theme** button to switch between light and dark modes.
+8. Use the **🌓 Theme** button to view available themes or switch between light and dark modes (depending on the active theme library).
 
 ## Building the Portable App (EXE)
 

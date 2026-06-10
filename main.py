@@ -118,6 +118,56 @@ def is_windows() -> bool:
     return sys.platform.startswith("win")
 
 
+def is_windows_dark_mode() -> bool:
+    if not is_windows():
+        return False
+
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+
+        return value == 0
+    except Exception:
+        return False
+
+
+def get_system_color_scheme() -> tuple[str, str, str]:
+    """Return (bg_primary, bg_secondary, fg_primary) for the current system theme."""
+    if HAS_TTKBOOTSTRAP:
+        return "#1e1e1e", "#2d2d2d", "#ffffff"
+
+    if is_windows_dark_mode():
+        return "#1e1e1e", "#2d2d2d", "#ffffff"
+
+    root = None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        bg_primary = root.cget("bg")
+        rgb = root.winfo_rgb(bg_primary)
+    except Exception:
+        bg_primary = "#f0f0f0"
+        rgb = (65535, 65535, 65535)
+    finally:
+        if root is not None:
+            root.destroy()
+
+    brightness = (rgb[0] + rgb[1] + rgb[2]) / (3 * 65535)
+    if brightness < 0.5:
+        bg_secondary = "#2d2d2d"
+        fg_primary = "#ffffff"
+    else:
+        bg_secondary = "#ffffff"
+        fg_primary = "#000000"
+
+    return bg_primary, bg_secondary, fg_primary
+
+
 def normalize_key(path: Path) -> str:
     """
     Return a normalized absolute path string.
@@ -188,12 +238,16 @@ class ToolTip:
         tw.wm_geometry(f"+{x}+{y}")
         
         # Windows 11 tooltip styling
+        bg_primary, _, fg_primary = get_system_color_scheme()
+        background = bg_primary if fg_primary == "#ffffff" else "#ffffe0"
+        foreground = fg_primary if fg_primary == "#ffffff" else "#000000"
+
         label = tk.Label(
             tw,
             text=self.text,
             justify=tk.LEFT,
-            background="#1e1e1e" if HAS_TTKBOOTSTRAP else "#ffffe0",
-            foreground="#ffffff" if HAS_TTKBOOTSTRAP else "#000000",
+            background=background,
+            foreground=foreground,
             relief=tk.SOLID,
             borderwidth=1,
             font=("Segoe UI", 9) if HAS_TTKBOOTSTRAP else ("TkDefaultFont", 9),
@@ -644,21 +698,14 @@ class PublisherPdfGui(tk.Tk):
 
     def _apply_windows11_style(self) -> None:
         """Apply Windows 11 Fluent Design colors and fonts."""
-        # Windows 11 color scheme
-        self.bg_primary = "#1e1e1e" if HAS_TTKBOOTSTRAP else "#f0f0f0"
-        self.bg_secondary = "#2d2d2d" if HAS_TTKBOOTSTRAP else "#ffffff"
-        self.fg_primary = "#ffffff" if HAS_TTKBOOTSTRAP else "#000000"
-        
-        # Configure root window
-        if HAS_TTKBOOTSTRAP:
-            self.configure(bg=self.bg_primary)
+        self.bg_primary, self.bg_secondary, self.fg_primary = get_system_color_scheme()
+        self.configure(bg=self.bg_primary)
 
     def _apply_ttkbootstrap_theme(self) -> None:
         """Apply ttkbootstrap theme for modern Windows 11 look."""
         if HAS_TTKBOOTSTRAP:
-            # Use 'darkly' theme for dark mode or 'litera' for light mode
-            # 'darkly' provides a modern, dark Windows 11-like appearance
-            pass  # Theme is applied on import, no need to set it
+            # When ttkbootstrap is installed, it already uses the active theme.
+            pass
 
     # -----------------------------------------------------------------------
     # UI construction

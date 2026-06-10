@@ -14,6 +14,7 @@ The Publisher to PDF Converter has been upgraded with a modern Windows 11 Fluent
 
 ### Dependencies
 - Added: `ttkbootstrap>=1.6.1` for modern themed controls
+- Added: `sv-ttk` as an optional fallback modern theme
 
 ### UI Improvements
 
@@ -38,7 +39,7 @@ The Publisher to PDF Converter has been upgraded with a modern Windows 11 Fluent
   - ▶ Convert to PDF
   - ⏸ Pause
   - ⏹ Stop
-  - 🌓 Theme toggle
+  - 🌓 Theme
 - Treeview status column centered for better alignment
 - Larger minimum window size (1100x800) for better content visibility
 
@@ -58,6 +59,7 @@ This will install:
 - `pywin32` - Required for Microsoft Publisher COM automation
 - `pyinstaller` - Required for building executables
 - `ttkbootstrap>=1.6.1` - Modern themed tkinter components
+- `sv-ttk` - Graceful fallback theme if ttkbootstrap is not present
 
 ### Step 2: Run the Application
 
@@ -81,7 +83,7 @@ If you want to use different themes, you can modify the application to use one o
 - `solar` - Solar-inspired dark theme
 - `superhero` - Bold, superhero-themed dark
 
-To use a specific theme, the application will automatically detect `ttkbootstrap` on startup.
+Clicking the **🌓 Theme** button in the app will list the supported themes if `ttkbootstrap` is active, or toggle between light and dark modes if `sv-ttk` is active.
 
 ## Fallback Support
 
