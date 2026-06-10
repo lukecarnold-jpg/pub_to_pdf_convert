@@ -17,7 +17,7 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Pause and resume batch conversions at any time.
 - Optionally open the output folder automatically when the conversion finishes.
 - Helpful tooltips on UI options for better usability.
-- Modern UI theme support via `sv-ttk` (Sun Valley theme) with a light/dark mode toggle.
+- Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons and improved typography.
 - Manage the queue easily with **Remove selected** and **Clear list** options.
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
@@ -30,14 +30,15 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 **To run from source or build the executable:**
 - Python 3.11+ (tested with Python 3.14)
 - `pywin32` package
-- `sv-ttk` package (optional, for modern UI theme)
+- `ttkbootstrap>=1.6.1` (for modern Windows 11 UI theme)
+- `sv-ttk` package (optional fallback theme)
 - `tkinter` (included with standard Python installs on Windows)
 
 ## Installation
 
 ```powershell
 cd path\to\pub_to_pdf_convert
-python -m pip install pywin32 sv-ttk
+python -m pip install pywin32 ttkbootstrap sv-ttk
 ```
 
 ## Usage

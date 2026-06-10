@@ -43,7 +43,10 @@ if exist "icon.ico" (
 )
 
 echo Building portable single-file EXE...
-python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert %ICON_ARGS% --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com --collect-data sv_ttk main.py
+if not exist "C:\Dev" (
+    mkdir "C:\Dev"
+)
+python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert --distpath C:\Dev %ICON_ARGS% --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com --collect-data sv_ttk main.py
 
 if errorlevel 1 (
     echo.
@@ -52,21 +55,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "Release" (
-    mkdir "Release"
-)
-copy /Y "dist\pub_to_pdf_convert.exe" "Release\pub_to_pdf_convert.exe"
-
-if not exist "Release\pub_to_pdf_convert.exe" (
-    echo.
-    echo ERROR: The executable could not be placed in the Release folder. Check your Antivirus.
-    pause
-    exit /b 1
-)
-
 echo.
 echo Build complete.
 echo Your portable app is here:
-echo Release\pub_to_pdf_convert.exe
+echo C:\Dev\pub_to_pdf_convert.exe
 echo.
 pause

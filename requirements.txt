@@ -1,2 +1,3 @@
 pywin32
 pyinstaller
+ttkbootstrap>=1.6.1
