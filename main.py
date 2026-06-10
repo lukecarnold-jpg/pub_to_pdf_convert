@@ -17,8 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 # Try to import ttkbootstrap for modern Windows 11 styling
 try:
-    import ttkbootstrap as ttk_bootstrap
-    from ttkbootstrap.constants import *
+    ttk_bootstrap = importlib.import_module("ttkbootstrap")
     HAS_TTKBOOTSTRAP = True
 except ImportError:
     ttk_bootstrap = None
