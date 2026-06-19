@@ -45,7 +45,7 @@ The Publisher to PDF Converter has been upgraded with a modern Windows 11 Fluent
 
 #### 5. **Theme Support**
 - Gracefully falls back to `sv_ttk` if `ttkbootstrap` is not available
-- Theme toggle button provides information about available themes
+- Theme toggle button actively cycles through available ttkbootstrap themes
 - Supports multiple color themes through ttkbootstrap
 
 ## Installation
@@ -83,7 +83,7 @@ If you want to use different themes, you can modify the application to use one o
 - `solar` - Solar-inspired dark theme
 - `superhero` - Bold, superhero-themed dark
 
-Clicking the **🌓 Theme** button in the app will list the supported themes if `ttkbootstrap` is active, or toggle between light and dark modes if `sv-ttk` is active.
+Clicking the **🌓 Theme** button in the app will cycle supported themes if `ttkbootstrap` is active, or toggle between light and dark modes if `sv-ttk` is active.
 
 ## Fallback Support
 

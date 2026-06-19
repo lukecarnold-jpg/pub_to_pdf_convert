@@ -134,9 +134,6 @@ class ConversionSettings:
     show_publisher_window: bool
     intent: int
     print_style: int
-
-    # Used for folder-to-folder bulk conversion.
-    source_root: Path | None = None
     preserve_subfolders: bool = False
 
 
@@ -333,6 +330,7 @@ def target_pdf_path(
     source_pub: Path,
     settings: ConversionSettings,
     used_output_keys: set[str],
+    source_root: Path | None = None,
 ) -> Path:
     """
     Decide where the PDF should be written.
@@ -349,9 +347,9 @@ def target_pdf_path(
         if settings.output_folder is None:
             raise ValueError("No output folder was selected.")
 
-        if settings.preserve_subfolders and settings.source_root is not None:
+        if settings.preserve_subfolders and source_root is not None:
             try:
-                relative_source = source_pub.resolve().relative_to(settings.source_root.resolve())
+                relative_source = source_pub.resolve().relative_to(source_root.resolve())
             except ValueError:
                 relative_source = Path(source_pub.name)
 
@@ -590,6 +588,7 @@ class ConversionWorker(threading.Thread):
     def __init__(
         self,
         files: list[Path],
+        source_roots: dict[str, Path | None],
         settings: ConversionSettings,
         ui_queue: queue.Queue,
         cancel_event: threading.Event,
@@ -597,6 +596,7 @@ class ConversionWorker(threading.Thread):
     ):
         super().__init__(daemon=True)
         self.files = files
+        self.source_roots = source_roots
         self.settings = settings
         self.ui_queue = ui_queue
         self.cancel_event = cancel_event
@@ -629,10 +629,12 @@ class ConversionWorker(threading.Thread):
                     raise CancelledError()
 
                 try:
+                    source_root = self.source_roots.get(normalize_key(source_pub))
                     target_pdf = target_pdf_path(
                         source_pub,
                         self.settings,
                         used_output_keys,
+                        source_root=source_root,
                     )
 
                     used_output_keys.add(normalize_key(target_pdf))
@@ -685,6 +687,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.files: list[Path] = []
         self.file_keys: set[str] = set()
+        self.file_source_roots: dict[str, Path | None] = {}
 
         self.ui_queue: queue.Queue = queue.Queue()
         self.cancel_event = threading.Event()
@@ -707,7 +710,9 @@ class PublisherPdfGui(tk.Tk):
         self.bulk_source_folder = tk.StringVar(value="")
         self.bulk_output_folder = tk.StringVar(value="")
         self.preserve_subfolders = tk.BooleanVar(value=True)
-        self.source_root_for_output: Path | None = None
+        self._ttkbootstrap_style = None
+        self._ttkbootstrap_themes = ["darkly", "flatly", "litera", "minty", "solar", "superhero"]
+        self._ttkbootstrap_theme_index = 0
 
         self.status_text = tk.StringVar(value="Add Publisher files to begin.")
         self.progress_info = tk.StringVar(value="")
@@ -734,8 +739,14 @@ class PublisherPdfGui(tk.Tk):
     def _apply_ttkbootstrap_theme(self) -> None:
         """Apply ttkbootstrap theme for modern Windows 11 look."""
         if HAS_TTKBOOTSTRAP:
-            # When ttkbootstrap is installed, it already uses the active theme.
-            pass
+            style_cls = getattr(ttk_bootstrap, "Style", None)
+            if style_cls is None:
+                return
+
+            try:
+                self._ttkbootstrap_style = style_cls(theme=self._ttkbootstrap_themes[self._ttkbootstrap_theme_index])
+            except Exception:
+                self._ttkbootstrap_style = style_cls()
 
     # -----------------------------------------------------------------------
     # UI construction
@@ -1088,13 +1099,23 @@ class PublisherPdfGui(tk.Tk):
 
     def toggle_theme(self) -> None:
         if HAS_TTKBOOTSTRAP:
-            # ttkbootstrap theme switching would require app restart
-            # For now, show a message
-            messagebox.showinfo(
-                "Theme support",
-                "Theme switching with ttkbootstrap is available.\n"
-                "Supported themes: darkly, flatly, litera, minty, solar, superhero",
-            )
+            if self._ttkbootstrap_style is None:
+                self._apply_ttkbootstrap_theme()
+
+            if self._ttkbootstrap_style is None:
+                messagebox.showwarning("Theme error", "Could not initialize ttkbootstrap themes.")
+                return
+
+            self._ttkbootstrap_theme_index = (
+                self._ttkbootstrap_theme_index + 1
+            ) % len(self._ttkbootstrap_themes)
+            next_theme = self._ttkbootstrap_themes[self._ttkbootstrap_theme_index]
+
+            try:
+                self._ttkbootstrap_style.theme_use(next_theme)
+                self.status_text.set(f"Theme: {next_theme}")
+            except Exception as exc:
+                messagebox.showwarning("Theme error", f"Could not switch theme:\n\n{exc}")
             return
 
         current_theme = get_sv_ttk_theme()
@@ -1142,7 +1163,7 @@ class PublisherPdfGui(tk.Tk):
         # Reverse the sort direction for the next click
         self.tree.heading(col, command=lambda c=col: self._sort_treeview(c, not reverse))
 
-    def add_path(self, path: Path) -> bool:
+    def add_path(self, path: Path, source_root: Path | None = None) -> bool:
         path = path.resolve()
 
         if path.suffix.lower() != ".pub":
@@ -1161,6 +1182,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.file_keys.add(key)
         self.files.append(path)
+        self.file_source_roots[key] = source_root
 
         self.tree.insert(
             "",
@@ -1184,12 +1206,7 @@ class PublisherPdfGui(tk.Tk):
             filetypes=[("Publisher files", "*.pub"), ("All files", "*.*")],
         )
 
-        if filenames:
-            # Individual files might come from different roots, so folder
-            # structure preservation is disabled for this list.
-            self.source_root_for_output = None
-
-        added = sum(1 for name in filenames if self.add_path(Path(name)))
+        added = sum(1 for name in filenames if self.add_path(Path(name), source_root=None))
 
         if added:
             self.status_text.set(f"Added {added} file(s).")
@@ -1210,13 +1227,12 @@ class PublisherPdfGui(tk.Tk):
             return
 
         source_folder = Path(folder).resolve()
-        self.source_root_for_output = source_folder
 
         added = 0
 
         try:
             for path in iter_pub_files(source_folder, self.include_subfolders.get()):
-                if self.add_path(path):
+                if self.add_path(path, source_root=source_folder):
                     added += 1
         except Exception as exc:
             messagebox.showerror(
@@ -1240,11 +1256,9 @@ class PublisherPdfGui(tk.Tk):
         for key in selected:
             self.tree.delete(key)
             self.file_keys.discard(key)
+            self.file_source_roots.pop(key, None)
 
         self.files = [p for p in self.files if normalize_key(p) in self.file_keys]
-
-        if not self.files:
-            self.source_root_for_output = None
 
         self.status_text.set(f"Removed {len(selected)} file(s).")
 
@@ -1261,7 +1275,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.files.clear()
         self.file_keys.clear()
-        self.source_root_for_output = None
+        self.file_source_roots.clear()
 
         self.status_text.set("File list cleared.")
 
@@ -1366,7 +1380,7 @@ class PublisherPdfGui(tk.Tk):
 
         try:
             for path in iter_pub_files(source_folder, self.include_subfolders.get()):
-                if self.add_path(path):
+                if self.add_path(path, source_root=source_folder):
                     added += 1
         except Exception as exc:
             messagebox.showerror(
@@ -1385,7 +1399,6 @@ class PublisherPdfGui(tk.Tk):
 
         self.output_mode.set("chosen_folder")
         self.output_folder.set(str(output_folder))
-        self.source_root_for_output = source_folder
         self._sync_output_controls()
 
         self.status_text.set(f"Loaded {added} .pub file(s) for bulk conversion.")
@@ -1443,7 +1456,6 @@ class PublisherPdfGui(tk.Tk):
             show_publisher_window=self.show_publisher_window.get(),
             intent=INTENT_CHOICES[self.intent_label.get()],
             print_style=PRINT_STYLE_CHOICES[self.print_style_label.get()],
-            source_root=self.source_root_for_output,
             preserve_subfolders=self.preserve_subfolders.get(),
         )
 
@@ -1501,6 +1513,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.worker = ConversionWorker(
             list(self.files),
+            dict(self.file_source_roots),
             settings,
             self.ui_queue,
             self.cancel_event,

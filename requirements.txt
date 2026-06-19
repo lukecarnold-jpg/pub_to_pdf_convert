@@ -1,3 +1,4 @@
-pywin32
-pyinstaller
+pywin32>=306
+pyinstaller>=6.11
 ttkbootstrap>=1.6.1
+sv-ttk>=2.6.0

@@ -1,0 +1,29 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+
+# Build artifacts
+build/
+dist/
+*.spec.bak
+
+# PyInstaller outputs
+*.toc
+*.pyz
+warn-*.txt
+xref-*.html
+
+# Local release artifacts
+Release/*.exe
+Release/*.zip
+
+# IDE/system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

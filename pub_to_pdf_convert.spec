@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_submodules
 datas = []
 hiddenimports = ['pythoncom', 'pywintypes', 'win32com.client', 'win32com.client.dynamic']
 datas += collect_data_files('sv_ttk')
+datas += collect_data_files('ttkbootstrap')
 hiddenimports += collect_submodules('win32com')
 
 

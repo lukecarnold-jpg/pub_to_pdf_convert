@@ -17,7 +17,7 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Pause and resume batch conversions at any time.
 - Optionally open the output folder automatically when the conversion finishes.
 - Helpful tooltips on UI options for better usability.
-- Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons and improved typography.
+- Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons, improved typography, and runtime theme switching.
 - Manage the queue easily with **Remove selected** and **Clear list** options.
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
@@ -60,7 +60,7 @@ python main.py
 5. Select desired output options (quality, print style, PDF/A, etc.).
 6. Check **Open folder when finished** if you want to automatically view the results.
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
-8. Use the **🌓 Theme** button to view available themes or switch between light and dark modes (depending on the active theme library).
+8. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
 
 ## Building the Portable App (EXE)
 
@@ -83,12 +83,25 @@ build_exe.bat
 3. After the build finishes, the executable will be available at:
 
 ```powershell
-C:\Dev\pub_to_pdf_convert.exe
+path\to\pub_to_pdf_convert\Release\pub_to_pdf_convert.exe
 ```
 
-The build script will also create `C:\Dev` if it does not already exist.
+The build script automatically creates the output directory if it does not exist.
 
-> The generated `.exe` remains in `C:\Dev` after the build completes, so you can copy it to removable storage or a USB drive.
+You can override the output directory with either:
+
+```powershell
+set PUB2PDF_DIST=C:\Dev
+build_exe.bat
+```
+
+or:
+
+```powershell
+build_exe.bat C:\Dev
+```
+
+> The generated `.exe` remains in the selected output directory after the build completes, so you can copy it to removable storage or a USB drive.
 
 ### Notes for the EXE
 
