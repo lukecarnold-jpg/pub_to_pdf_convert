@@ -79,6 +79,30 @@ Commit hashes are short-form and refer to `main`.
   a dialog instead of disappearing silently — the packaged EXE is built
   with `--windowed`, so it has no console for Tkinter's default
   stderr-traceback behavior.
+- `2c3baf8` — Added a per-file conversion timeout
+  (`convert_one_file_with_timeout()`). Publisher can block indefinitely on
+  a modal dialog (a corrupted or password-protected file, for example)
+  even with `DisplayAlerts` disabled, which previously froze the entire
+  batch. Each file now converts on its own thread with a configurable
+  timeout (default 300s, 0 disables it); on timeout, the stuck `MSPUB.EXE`
+  process is identified and force-closed so the batch can move on, and the
+  file is reported as "Timed out" rather than hanging the app.
+- `8476fdf` — A grouped follow-up pass:
+  - Added `.github/workflows/tests.yml`, running the existing unit test
+    suite on every push/PR across Linux and Windows, Python 3.11/3.12.
+  - Tightened `requirements.txt` from open-ended `>=` to `~=`
+    compatible-release pins for `ttkbootstrap`, `sv-ttk`, and
+    `pyinstaller` (left `pywin32` as `>=`, since its build-number
+    versioning isn't semver).
+  - Added `APP_VERSION`, shown in the window title, so a bug report can be
+    tied to a specific build.
+  - Added a persistent, rotating log file and settings-remembering (last
+    used output folder, intent, print style, timeout, etc.), stored per
+    user under `app_data_dir()` (`%LOCALAPPDATA%\pub_to_pdf_convert` on
+    Windows) so history and preferences survive restarts.
+  - Added a "Retry failed" button that re-runs conversion for just the
+    files marked Failed/Timed out in the last run, instead of requiring
+    the whole batch to be re-queued.
 
 ## Notable design decisions
 
