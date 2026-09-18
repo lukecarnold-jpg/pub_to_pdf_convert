@@ -1146,6 +1146,30 @@ class PublisherPdfGui(tk.Tk):
 
         self.destroy()
 
+    def report_callback_exception(self, exc, val, tb) -> None:
+        """
+        Handle exceptions raised inside Tkinter callbacks (button commands,
+        event bindings, `after()` timers).
+
+        Tkinter's default implementation prints the traceback to stderr, but
+        the packaged EXE is built with --windowed (no console), so without
+        this override a bug in a callback would fail silently with no
+        feedback to the user.
+        """
+        message = format_exception(val) if val else str(exc)
+        details = "".join(traceback.format_exception(exc, val, tb))
+
+        try:
+            self.log_line(f"UNHANDLED ERROR: {message}")
+            self.log_line(details)
+        except Exception:
+            pass
+
+        try:
+            messagebox.showerror("Unexpected error", message)
+        except Exception:
+            pass
+
     # -----------------------------------------------------------------------
     # File list management
     # -----------------------------------------------------------------------
