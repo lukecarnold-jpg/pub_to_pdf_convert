@@ -1,0 +1,47 @@
+name: Build EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Runs the same build_exe.bat a person following the README would run,
+      # so this exercises the real, documented build path.
+      - name: Build portable EXE
+        shell: cmd
+        run: build_exe.bat
+
+      # A full functional test needs Microsoft Publisher, which isn't
+      # available on hosted runners. This at least catches a crash on
+      # startup (bad imports, missing DLLs, a theming error, etc.) before
+      # a user ever downloads the build.
+      - name: Smoke test - EXE launches without crashing
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath "Release\pub_to_pdf_convert.exe" -PassThru
+          Start-Sleep -Seconds 5
+
+          if ($proc.HasExited) {
+            Write-Error "The EXE exited immediately (exit code $($proc.ExitCode)). It likely crashed on startup."
+            exit 1
+          }
+
+          Stop-Process -Id $proc.Id -Force
+          Write-Host "EXE launched and stayed running for 5 seconds - OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pub_to_pdf_convert-windows-exe
+          path: Release/pub_to_pdf_convert.exe
+          if-no-files-found: error

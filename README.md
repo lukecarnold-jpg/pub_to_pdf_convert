@@ -117,6 +117,10 @@ build_exe.bat C:\Dev
 - The build should be performed on the same platform/architecture as the target machine.
 - **Note:** During the build process, PyInstaller creates a `warn-pub_to_pdf_convert.txt` file listing missing modules. This is normal behavior due to conditional cross-platform imports in Python's standard libraries and can be safely ignored.
 
+### CI builds
+
+`.github/workflows/build.yml` runs `build_exe.bat` on a Windows GitHub Actions runner on every push to `main` (and on demand via **Run workflow**), smoke-tests that the resulting EXE launches without crashing, and uploads it as a downloadable build artifact from the workflow run. It can't exercise actual Publisher-to-PDF conversion, since Microsoft Publisher isn't available on hosted runners — that still needs to be verified manually on a Windows machine with Publisher installed.
+
 ## Notes
 
 - The app uses late-bound COM automation through `pywin32`, so Publisher must be installed and accessible on the system.
