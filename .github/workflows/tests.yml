@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # main.py imports tkinter at module scope. actions/setup-python builds
+      # normally include it, but installing python3-tk on Linux is a cheap
+      # safety net in case a given runner image doesn't.
+      - name: Install Tk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+
+      # The suite covers pure conversion/worker logic with stand-ins for
+      # pywin32, so it deliberately does not depend on requirements.txt
+      # (pywin32 there only installs on Windows).
+      - name: Run tests
+        run: python -m unittest discover -s tests -v

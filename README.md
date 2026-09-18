@@ -1,5 +1,7 @@
 # Publisher to PDF Converter
 
+[![Tests](https://github.com/lukecarnold-jpg/pub_to_pdf_convert/actions/workflows/tests.yml/badge.svg)](https://github.com/lukecarnold-jpg/pub_to_pdf_convert/actions/workflows/tests.yml)
+
 A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf` files using Publisher COM automation.
 
 ## Features
@@ -20,6 +22,9 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Helpful tooltips on UI options for better usability.
 - Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons, improved typography, and runtime theme switching.
 - Manage the queue easily with **Remove selected** and **Clear list** options.
+- **Retry failed** re-runs conversion only for files that failed or timed out in the last batch.
+- Remembers your last-used settings (output folder, quality intent, print style, timeout, etc.) between launches.
+- Keeps a persistent log file across sessions, in addition to the in-app log panel.
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
 ## Requirements
@@ -117,7 +122,11 @@ build_exe.bat C:\Dev
 - The app uses late-bound COM automation through `pywin32`, so Publisher must be installed and accessible on the system.
 - Bulk mode can preserve the original folder hierarchy inside the chosen output folder.
 - If overwriting is disabled, duplicate output filenames are made unique automatically.
+- Settings and the persistent log file are stored per-user under `%LOCALAPPDATA%\pub_to_pdf_convert\` (`settings.json` and `log.txt`, rotated to `log.txt.old` once it exceeds 2 MB).
 
-## File
+## Files
 
 - `main.py` — main application script and GUI implementation.
+- `tests/test_conversion_logic.py` — unit tests for the conversion logic and worker, runnable on any OS without Publisher installed (`python -m unittest discover -s tests`).
+- `.github/workflows/tests.yml` — CI workflow that runs the test suite on every push and pull request.
+- `DEV_HISTORY.md` — a chronological record of the project's development history.

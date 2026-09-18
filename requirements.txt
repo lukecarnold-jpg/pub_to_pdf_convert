@@ -1,4 +1,6 @@
+# pywin32 uses build-number versioning (not semver), so a compatible-release
+# pin isn't meaningful here; a plain lower bound is the best fit.
 pywin32>=306
-pyinstaller>=6.11
-ttkbootstrap>=1.6.1
-sv-ttk>=2.6.0
+pyinstaller~=6.11
+ttkbootstrap~=1.6
+sv-ttk~=2.6

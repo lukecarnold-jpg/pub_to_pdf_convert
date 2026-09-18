@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import importlib
+import json
 import os
 import queue
 import subprocess
@@ -15,6 +16,8 @@ from typing import Iterable
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+APP_VERSION = "1.1.0"
 
 # Try to import ttkbootstrap for modern Windows 11 styling
 try:
@@ -223,6 +226,15 @@ def resource_path(relative_path: str) -> Path:
     except Exception:
         base_path = os.path.dirname(os.path.abspath(__file__))
     return Path(base_path) / relative_path
+
+
+def app_data_dir() -> Path:
+    """Return a per-user directory for persistent app data (settings, logs)."""
+    if is_windows():
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    else:
+        base = os.path.expanduser("~")
+    return Path(base) / "pub_to_pdf_convert"
 
 
 class ToolTip:
@@ -800,7 +812,7 @@ class PublisherPdfGui(tk.Tk):
     def __init__(self):
         super().__init__()
 
-        self.title("Publisher to PDF Converter")
+        self.title(f"Publisher to PDF Converter v{APP_VERSION}")
         self.minsize(1100, 800)
         self.geometry("1100x800")
 
@@ -847,6 +859,9 @@ class PublisherPdfGui(tk.Tk):
         self.pause_start = 0.0
         self.total_paused_time = 0.0
 
+        self._prepare_log_file()
+        self._load_saved_settings()
+
         self._build_ui()
 
         # Apply theme if ttkbootstrap is available
@@ -857,6 +872,8 @@ class PublisherPdfGui(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
+
+        self.log_line(f"--- Application started (v{APP_VERSION}) ---")
 
     def _apply_windows11_style(self) -> None:
         """Apply Windows 11 Fluent Design colors and fonts."""
@@ -1183,7 +1200,19 @@ class PublisherPdfGui(tk.Tk):
             command=self.stop_conversion,
             state=tk.DISABLED,
         )
-        self.stop_btn.pack(side=tk.LEFT, padx=(0, 0))
+        self.stop_btn.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.retry_btn = ttk.Button(
+            action_row,
+            text="↻ Retry failed",
+            command=self.retry_failed,
+            state=tk.DISABLED,
+        )
+        self.retry_btn.pack(side=tk.LEFT, padx=(0, 0))
+        ToolTip(
+            self.retry_btn,
+            "Re-run conversion only for the files that failed or timed out in the last run.",
+        )
 
         open_folder_chk = ttk.Checkbutton(
             action_row,
@@ -1282,6 +1311,14 @@ class PublisherPdfGui(tk.Tk):
         self.log.insert(tk.END, text + "\n")
         self.log.see(tk.END)
 
+        if self._log_file_path is not None:
+            try:
+                timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                with open(self._log_file_path, "a", encoding="utf-8") as handle:
+                    handle.write(f"[{timestamp}] {text}\n")
+            except Exception:
+                pass
+
     def on_close(self) -> None:
         if self.is_conversion_running():
             messagebox.showinfo(
@@ -1290,7 +1327,88 @@ class PublisherPdfGui(tk.Tk):
             )
             return
 
+        self._save_settings()
         self.destroy()
+
+    # -----------------------------------------------------------------------
+    # Persistence: a log file and remembered settings under app_data_dir()
+    # -----------------------------------------------------------------------
+
+    _MAX_LOG_BYTES = 2 * 1024 * 1024
+
+    _SETTINGS_KEYS = (
+        "output_mode",
+        "output_folder",
+        "include_subfolders",
+        "overwrite_existing",
+        "include_document_properties",
+        "use_pdfa",
+        "show_publisher_window",
+        "open_output_folder_var",
+        "intent_label",
+        "print_style_label",
+        "preserve_subfolders",
+        "timeout_seconds",
+        "bulk_source_folder",
+        "bulk_output_folder",
+    )
+
+    def _prepare_log_file(self) -> None:
+        """
+        Open (rotating if it has grown too large) a persistent log file so
+        conversion history survives after the app window is closed.
+        """
+        self._log_file_path: Path | None = None
+
+        try:
+            log_dir = app_data_dir()
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "log.txt"
+
+            if log_path.exists() and log_path.stat().st_size > self._MAX_LOG_BYTES:
+                rotated_path = log_dir / "log.txt.old"
+                rotated_path.unlink(missing_ok=True)
+                log_path.rename(rotated_path)
+
+            self._log_file_path = log_path
+        except Exception:
+            self._log_file_path = None
+
+    def _settings_path(self) -> Path:
+        return app_data_dir() / "settings.json"
+
+    def _load_saved_settings(self) -> None:
+        """Restore the last-used settings, if any were saved previously."""
+        try:
+            data = json.loads(self._settings_path().read_text(encoding="utf-8"))
+        except Exception:
+            return
+
+        for key in self._SETTINGS_KEYS:
+            if key not in data:
+                continue
+
+            try:
+                getattr(self, key).set(data[key])
+            except Exception:
+                pass
+
+    def _save_settings(self) -> None:
+        """Persist the current settings for next launch. Best-effort only."""
+        data = {}
+
+        for key in self._SETTINGS_KEYS:
+            try:
+                data[key] = getattr(self, key).get()
+            except Exception:
+                pass
+
+        try:
+            path = self._settings_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
     def report_callback_exception(self, exc, val, tb) -> None:
         """
@@ -1650,7 +1768,7 @@ class PublisherPdfGui(tk.Tk):
     # Conversion controls
     # -----------------------------------------------------------------------
 
-    def start_conversion(self) -> None:
+    def start_conversion(self, files: list[Path] | None = None) -> None:
         if self.worker and self.worker.is_alive():
             return
 
@@ -1668,7 +1786,9 @@ class PublisherPdfGui(tk.Tk):
             )
             return
 
-        if not self.files:
+        files_to_convert = list(files) if files is not None else list(self.files)
+
+        if not files_to_convert:
             messagebox.showinfo("No files", "Add one or more .pub files first.")
             return
 
@@ -1677,7 +1797,7 @@ class PublisherPdfGui(tk.Tk):
         if settings is None:
             return
 
-        for path in self.files:
+        for path in files_to_convert:
             key = normalize_key(path)
 
             if self.tree.exists(key):
@@ -1689,17 +1809,18 @@ class PublisherPdfGui(tk.Tk):
         self.pause_event.clear()
         self.total_paused_time = 0.0
         self.pause_start = 0.0
-        self.progress.configure(value=0, maximum=len(self.files))
+        self.progress.configure(value=0, maximum=len(files_to_convert))
         self.progress_info.set("")
         self.start_time = time.time()
         self.start_btn.configure(state=tk.DISABLED)
         self.pause_btn.configure(state=tk.NORMAL, text="Pause")
         self.stop_btn.configure(state=tk.NORMAL)
+        self.retry_btn.configure(state=tk.DISABLED)
         self.status_text.set("Converting...")
         self.log_line("--- Conversion started ---")
 
         self.worker = ConversionWorker(
-            list(self.files),
+            files_to_convert,
             dict(self.file_source_roots),
             settings,
             self.ui_queue,
@@ -1707,6 +1828,27 @@ class PublisherPdfGui(tk.Tk):
             self.pause_event,
         )
         self.worker.start()
+
+    def retry_failed(self) -> None:
+        if self.is_conversion_running():
+            return
+
+        retry_keys = {
+            key
+            for key in self.tree.get_children()
+            if self.tree.set(key, "status") in ("Failed", "Timed out")
+        }
+
+        retry_files = [path for path in self.files if normalize_key(path) in retry_keys]
+
+        if not retry_files:
+            messagebox.showinfo(
+                "Nothing to retry",
+                "There are no failed or timed-out files to retry.",
+            )
+            return
+
+        self.start_conversion(files=retry_files)
 
     def stop_conversion(self) -> None:
         self.cancel_event.set()
@@ -1812,6 +1954,7 @@ class PublisherPdfGui(tk.Tk):
                             self._open_output_folder()
 
                     self._finish_ui()
+                    self.retry_btn.configure(state=tk.NORMAL if failed > 0 else tk.DISABLED)
 
         except queue.Empty:
             pass
