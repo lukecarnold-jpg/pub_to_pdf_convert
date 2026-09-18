@@ -4,6 +4,7 @@ import gc
 import importlib
 import os
 import queue
+import subprocess
 import sys
 import time
 import threading
@@ -135,6 +136,7 @@ class ConversionSettings:
     intent: int
     print_style: int
     preserve_subfolders: bool = False
+    timeout_seconds: float = 300.0
 
 
 class CancelledError(Exception):
@@ -584,6 +586,123 @@ def convert_one_file(
         gc.collect()
 
 
+def _list_publisher_pids() -> set[int]:
+    """
+    Return the PIDs of all currently running MSPUB.EXE (Publisher) processes.
+
+    Used to detect which Publisher process a timed-out conversion started,
+    so it can be force-closed. Returns an empty set on non-Windows platforms
+    or if the process list cannot be read for any reason.
+    """
+    if not is_windows():
+        return set()
+
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        output = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq MSPUB.EXE", "/FO", "CSV", "/NH"],
+            creationflags=creationflags,
+            stderr=subprocess.DEVNULL,
+        ).decode("oem", errors="ignore")
+    except Exception:
+        return set()
+
+    pids: set[int] = set()
+
+    for line in output.splitlines():
+        fields = [field.strip('"') for field in line.strip().split('","')]
+
+        if len(fields) >= 2 and fields[0].upper() == "MSPUB.EXE":
+            try:
+                pids.add(int(fields[1]))
+            except ValueError:
+                continue
+
+    return pids
+
+
+def _force_kill_process(pid: int) -> None:
+    """Force-terminate a process (and its children) by PID."""
+    if not is_windows():
+        return
+
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            creationflags=creationflags,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def convert_one_file_with_timeout(
+    source_pub: Path,
+    target_pdf: Path,
+    settings: ConversionSettings,
+) -> None:
+    """
+    Run convert_one_file() with a timeout so one stuck document cannot
+    freeze the whole batch.
+
+    Publisher can block indefinitely on a modal dialog (a corrupted file,
+    a password-protected file, a missing add-in, etc.) even with
+    DisplayAlerts turned off. Because that block happens inside a
+    synchronous COM call, the only way to recover is to run the conversion
+    on its own thread and, if it doesn't finish in time, force-close the
+    Publisher process that thread is stuck talking to. Killing the process
+    unblocks the COM call (with an error), so the helper thread is not
+    left running forever, and it lets the batch move on to the next file.
+    """
+    timeout = settings.timeout_seconds
+
+    if not timeout or timeout <= 0:
+        convert_one_file(source_pub, target_pdf, settings)
+        return
+
+    pids_before = _list_publisher_pids()
+    outcome: dict[str, object] = {}
+
+    def _run() -> None:
+        if pythoncom is not None:
+            pythoncom.CoInitialize()
+
+        try:
+            convert_one_file(source_pub, target_pdf, settings)
+        except BaseException:
+            outcome["exc_info"] = sys.exc_info()
+        finally:
+            if pythoncom is not None:
+                pythoncom.CoUninitialize()
+
+    conversion_thread = threading.Thread(target=_run, daemon=True)
+    conversion_thread.start()
+    conversion_thread.join(timeout)
+
+    if conversion_thread.is_alive():
+        newly_started = _list_publisher_pids() - pids_before
+
+        for pid in newly_started:
+            _force_kill_process(pid)
+
+        if newly_started:
+            detail = f"Force-closed Publisher process(es): {sorted(newly_started)}."
+        else:
+            detail = "Could not identify the Publisher process to close it automatically."
+
+        raise TimeoutError(
+            f"Conversion did not finish within {timeout:.0f}s and appeared to be stuck "
+            f"(Publisher may have been waiting on a dialog). {detail}"
+        )
+
+    exc_info = outcome.get("exc_info")
+    if exc_info is not None:
+        exc_type, exc_value, exc_tb = exc_info
+        raise exc_value.with_traceback(exc_tb)
+
+
 class ConversionWorker(threading.Thread):
     def __init__(
         self,
@@ -645,11 +764,18 @@ class ConversionWorker(threading.Thread):
                         f"[{index}/{len(self.files)}] {source_pub} -> {target_pdf}",
                     )
 
-                    convert_one_file(source_pub, target_pdf, self.settings)
+                    convert_one_file_with_timeout(source_pub, target_pdf, self.settings)
 
                     succeeded += 1
                     self.emit("file_status", str(source_pub), "Done")
                     self.emit("log", f"  OK: {target_pdf}")
+
+                except TimeoutError as exc:
+                    failed += 1
+                    self.emit("file_status", str(source_pub), "Timed out")
+                    self.emit("log", f"  TIMED OUT: {source_pub}")
+                    self.emit("log", f"  {format_exception(exc)}")
+                    self.emit("debug", traceback.format_exc())
 
                 except Exception as exc:
                     failed += 1
@@ -703,6 +829,7 @@ class PublisherPdfGui(tk.Tk):
         self.use_pdfa = tk.BooleanVar(value=False)
         self.show_publisher_window = tk.BooleanVar(value=False)
         self.open_output_folder_var = tk.BooleanVar(value=False)
+        self.timeout_seconds = tk.IntVar(value=300)
 
         self.intent_label = tk.StringVar(value="Printing - like desktop/copy-shop print")
         self.print_style_label = tk.StringVar(value="One page per sheet")
@@ -977,6 +1104,25 @@ class PublisherPdfGui(tk.Tk):
         )
         self.print_style_combo.pack(side=tk.LEFT, padx=(6, 16))
         ToolTip(self.print_style_combo, "How the pages should be formatted on the output PDF sheets.")
+
+        ttk.Label(format_row, text="Per-file timeout (s):").pack(side=tk.LEFT)
+
+        self.timeout_spinbox = ttk.Spinbox(
+            format_row,
+            from_=0,
+            to=3600,
+            increment=30,
+            textvariable=self.timeout_seconds,
+            width=6,
+        )
+        self.timeout_spinbox.pack(side=tk.LEFT, padx=(6, 0))
+        ToolTip(
+            self.timeout_spinbox,
+            "If a single file doesn't finish within this many seconds "
+            "(e.g. Publisher is stuck on a dialog), it is force-closed and "
+            "marked failed so the rest of the batch can continue. Set to 0 "
+            "to disable the timeout.",
+        )
 
         checks = ttk.Frame(options)
         checks.pack(fill=tk.X, pady=(10, 0))
@@ -1471,6 +1617,22 @@ class PublisherPdfGui(tk.Tk):
                 )
                 return None
 
+        try:
+            timeout_seconds = int(self.timeout_seconds.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror(
+                "Invalid timeout",
+                "Per-file timeout must be a whole number of seconds.",
+            )
+            return None
+
+        if timeout_seconds < 0:
+            messagebox.showerror(
+                "Invalid timeout",
+                "Per-file timeout cannot be negative. Use 0 to disable it.",
+            )
+            return None
+
         return ConversionSettings(
             output_mode=mode,
             output_folder=folder,
@@ -1481,6 +1643,7 @@ class PublisherPdfGui(tk.Tk):
             intent=INTENT_CHOICES[self.intent_label.get()],
             print_style=PRINT_STYLE_CHOICES[self.print_style_label.get()],
             preserve_subfolders=self.preserve_subfolders.get(),
+            timeout_seconds=timeout_seconds,
         )
 
     # -----------------------------------------------------------------------

@@ -13,6 +13,7 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
+- Per-file conversion timeout: if a file gets stuck (e.g. Publisher is blocked on a dialog), it is automatically force-closed and marked failed so the rest of the batch keeps going instead of freezing.
 - Track conversion progress with a detailed progress bar, percentage, elapsed time, and ETA.
 - Pause and resume batch conversions at any time.
 - Optionally open the output folder automatically when the conversion finishes.

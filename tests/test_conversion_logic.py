@@ -1,5 +1,6 @@
 import queue
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -177,6 +178,108 @@ class WorkerFlowTests(unittest.TestCase):
                 messages.append(ui_queue.get_nowait())
 
             self.assertTrue(any(msg[0] == "done" and msg[3] is True for msg in messages))
+
+
+class TimeoutGuardTests(unittest.TestCase):
+    def _settings(self, timeout_seconds):
+        return main.ConversionSettings(
+            output_mode="same_folder",
+            output_folder=None,
+            overwrite_existing=False,
+            include_document_properties=True,
+            use_pdfa=False,
+            show_publisher_window=False,
+            intent=main.PB_INTENT_PRINTING,
+            print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+            preserve_subfolders=False,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def test_passes_through_on_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "a.pub"
+            target = root / "a.pdf"
+            source.write_text("x", encoding="utf-8")
+
+            def fake_convert(_src, dst, _settings):
+                dst.write_text("pdf", encoding="utf-8")
+
+            original_convert = main.convert_one_file
+            original_pythoncom = main.pythoncom
+            try:
+                main.convert_one_file = fake_convert
+                main.pythoncom = DummyPythonCom
+                main.convert_one_file_with_timeout(source, target, self._settings(5))
+            finally:
+                main.convert_one_file = original_convert
+                main.pythoncom = original_pythoncom
+
+            self.assertTrue(target.exists())
+
+    def test_reraises_conversion_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "a.pub"
+            target = root / "a.pdf"
+            source.write_text("x", encoding="utf-8")
+
+            def failing_convert(_src, _dst, _settings):
+                raise RuntimeError("boom")
+
+            original_convert = main.convert_one_file
+            original_pythoncom = main.pythoncom
+            try:
+                main.convert_one_file = failing_convert
+                main.pythoncom = DummyPythonCom
+                with self.assertRaises(RuntimeError):
+                    main.convert_one_file_with_timeout(source, target, self._settings(5))
+            finally:
+                main.convert_one_file = original_convert
+                main.pythoncom = original_pythoncom
+
+    def test_raises_timeout_error_on_stuck_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "a.pub"
+            target = root / "a.pdf"
+            source.write_text("x", encoding="utf-8")
+
+            def stuck_convert(_src, _dst, _settings):
+                time.sleep(2)
+
+            original_convert = main.convert_one_file
+            original_pythoncom = main.pythoncom
+            try:
+                main.convert_one_file = stuck_convert
+                main.pythoncom = DummyPythonCom
+                with self.assertRaises(TimeoutError):
+                    main.convert_one_file_with_timeout(source, target, self._settings(0.2))
+            finally:
+                main.convert_one_file = original_convert
+                main.pythoncom = original_pythoncom
+
+    def test_zero_timeout_disables_the_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "a.pub"
+            target = root / "a.pdf"
+            source.write_text("x", encoding="utf-8")
+
+            calls = []
+
+            def fake_convert(src, dst, _settings):
+                calls.append((src, dst))
+                dst.write_text("pdf", encoding="utf-8")
+
+            original_convert = main.convert_one_file
+            try:
+                main.convert_one_file = fake_convert
+                main.convert_one_file_with_timeout(source, target, self._settings(0))
+            finally:
+                main.convert_one_file = original_convert
+
+            self.assertEqual(calls, [(source, target)])
 
 
 if __name__ == "__main__":
