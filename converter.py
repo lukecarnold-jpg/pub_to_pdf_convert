@@ -1,0 +1,753 @@
+"""
+Publisher-to-PDF conversion logic.
+
+Drives Microsoft Publisher through late-bound COM automation (pywin32) and
+contains everything needed to convert a batch of files: choosing output
+paths, exporting safely, guarding against stuck documents, and the
+background worker. It has no GUI dependencies, so it can be used from the
+command line and tested on any OS without Publisher installed.
+"""
+
+from __future__ import annotations
+
+import gc
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+
+try:
+    import pythoncom
+    import pywintypes
+    from win32com.client import DispatchEx
+except ImportError:
+    pythoncom = None
+    pywintypes = None
+    DispatchEx = None
+
+
+# ---------------------------------------------------------------------------
+# Microsoft Publisher constants.
+#
+# These are hard-coded so the app can use late-bound COM automation without
+# needing generated makepy wrapper files.
+# ---------------------------------------------------------------------------
+
+PB_FIXED_FORMAT_TYPE_PDF = 2
+
+PB_INTENT_MINIMUM = 1
+PB_INTENT_STANDARD = 2
+PB_INTENT_PRINTING = 3
+PB_INTENT_COMMERCIAL = 4
+
+PB_PRINT_STYLE_DEFAULT = 0
+PB_PRINT_STYLE_ONE_PAGE_PER_SHEET = 1
+PB_PRINT_STYLE_TILED = 2
+PB_PRINT_STYLE_MULTIPLE_COPIES_PER_SHEET = 3
+PB_PRINT_STYLE_MULTIPLE_PAGES_PER_SHEET = 4
+PB_PRINT_STYLE_BOOKLET_SIDE_FOLD = 5
+PB_PRINT_STYLE_BOOKLET_TOP_FOLD = 6
+PB_PRINT_STYLE_HALF_FOLD_SIDE = 7
+PB_PRINT_STYLE_HALF_FOLD_TOP = 8
+PB_PRINT_STYLE_QUARTER_FOLD_TOP = 9
+PB_PRINT_STYLE_QUARTER_FOLD_SIDE = 10
+PB_PRINT_STYLE_ENVELOPE = 11
+
+PB_DO_NOT_SAVE_CHANGES = 3
+
+# Office shared enum. Used where supported to stop auto-running macros.
+MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3
+
+
+INTENT_CHOICES = {
+    "Printing - like desktop/copy-shop print": PB_INTENT_PRINTING,
+    "Commercial press - highest quality": PB_INTENT_COMMERCIAL,
+    "Standard - mixed screen/print": PB_INTENT_STANDARD,
+    "Minimum - smallest file": PB_INTENT_MINIMUM,
+}
+
+PRINT_STYLE_CHOICES = {
+    "One page per sheet": PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+    "Publisher default": PB_PRINT_STYLE_DEFAULT,
+    "Tiled": PB_PRINT_STYLE_TILED,
+    "Multiple copies per sheet": PB_PRINT_STYLE_MULTIPLE_COPIES_PER_SHEET,
+    "Multiple pages per sheet": PB_PRINT_STYLE_MULTIPLE_PAGES_PER_SHEET,
+    "Booklet, side fold": PB_PRINT_STYLE_BOOKLET_SIDE_FOLD,
+    "Booklet, top fold": PB_PRINT_STYLE_BOOKLET_TOP_FOLD,
+    "Half fold, side": PB_PRINT_STYLE_HALF_FOLD_SIDE,
+    "Half fold, top": PB_PRINT_STYLE_HALF_FOLD_TOP,
+    "Quarter fold, top": PB_PRINT_STYLE_QUARTER_FOLD_TOP,
+    "Quarter fold, side": PB_PRINT_STYLE_QUARTER_FOLD_SIDE,
+    "Envelope": PB_PRINT_STYLE_ENVELOPE,
+}
+
+
+OUTPUT_MODES = ("same_folder", "chosen_folder")
+
+MAX_TIMEOUT_SECONDS = 3600
+
+
+@dataclass(frozen=True)
+class ConversionSettings:
+    output_mode: str  # "same_folder" or "chosen_folder"
+    output_folder: Path | None
+    overwrite_existing: bool
+    include_document_properties: bool
+    use_pdfa: bool
+    show_publisher_window: bool
+    intent: int
+    print_style: int
+    preserve_subfolders: bool = False
+    timeout_seconds: float = 300.0
+
+
+class CancelledError(Exception):
+    pass
+
+
+def is_windows() -> bool:
+    return sys.platform.startswith("win")
+
+
+def normalize_key(path: Path) -> str:
+    """
+    Return a normalized absolute path string.
+
+    Used for comparing paths in a Windows-friendly way.
+    """
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def format_time(seconds: float) -> str:
+    """Format seconds into HH:MM:SS or MM:SS."""
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def iter_pub_files(
+    folder: Path,
+    recursive: bool,
+    on_error: Callable[[OSError], None] | None = None,
+) -> Iterable[Path]:
+    """
+    Yield .pub files from a folder.
+
+    Temporary Publisher lock files such as ~$example.pub are skipped.
+
+    When recursing, a subfolder that can't be read (e.g. access denied) is
+    reported to on_error and skipped rather than aborting the whole scan.
+    An unreadable top-level folder still raises.
+    """
+    if recursive:
+        def walk_error(exc: OSError) -> None:
+            if exc.filename is not None and normalize_key(Path(exc.filename)) == normalize_key(folder):
+                raise exc
+
+            if on_error is not None:
+                on_error(exc)
+
+        paths = [
+            Path(dirpath) / name
+            for dirpath, _dirnames, filenames in os.walk(folder, onerror=walk_error)
+            for name in filenames
+        ]
+    else:
+        paths = [path for path in folder.iterdir() if path.is_file()]
+
+    for path in sorted(paths, key=lambda p: str(p).lower()):
+        if path.name.startswith("~$"):
+            continue
+
+        if path.suffix.lower() == ".pub":
+            yield path
+
+
+def output_folder_to_open(outputs: list[Path]) -> Path | None:
+    """
+    Pick the folder to show after a run: the one folder all PDFs went to,
+    or the deepest folder containing all of them. If the only shared
+    ancestor is a drive root (or there is none), fall back to the first
+    PDF's folder rather than opening an unhelpfully broad location.
+    """
+    parents = list(dict.fromkeys(path.parent for path in outputs))
+
+    if not parents:
+        return None
+
+    if len(parents) == 1:
+        return parents[0]
+
+    try:
+        common = Path(os.path.commonpath([str(p) for p in parents]))
+    except ValueError:
+        return parents[0]
+
+    if common == Path(common.anchor):
+        return parents[0]
+
+    return common
+
+
+def make_unique_path(path: Path, used_output_keys: set[str]) -> Path:
+    """
+    Return a unique path.
+
+    If example.pdf already exists, this returns example (2).pdf,
+    example (3).pdf, and so on.
+    """
+    candidate = path
+    counter = 2
+
+    while candidate.exists() or normalize_key(candidate) in used_output_keys:
+        candidate = path.with_name(f"{path.stem} ({counter}){path.suffix}")
+        counter += 1
+
+    return candidate
+
+
+def target_pdf_path(
+    source_pub: Path,
+    settings: ConversionSettings,
+    used_output_keys: set[str],
+    source_root: Path | None = None,
+) -> Path:
+    """
+    Decide where the PDF should be written.
+
+    Supports:
+      1. Saving beside each .pub file.
+      2. Saving all PDFs into one output folder.
+      3. Preserving subfolders when bulk converting a folder.
+    """
+    if settings.output_mode == "same_folder":
+        base = source_pub.with_suffix(".pdf")
+
+    else:
+        if settings.output_folder is None:
+            raise ValueError("No output folder was selected.")
+
+        if settings.preserve_subfolders and source_root is not None:
+            try:
+                relative_source = source_pub.resolve().relative_to(source_root.resolve())
+            except ValueError:
+                relative_source = Path(source_pub.name)
+
+            base = settings.output_folder / relative_source.with_suffix(".pdf")
+        else:
+            base = settings.output_folder / f"{source_pub.stem}.pdf"
+
+    # Even if overwriting is enabled, never overwrite another output created
+    # earlier in this same conversion run.
+    already_used_this_run = normalize_key(base) in used_output_keys
+
+    if settings.overwrite_existing and not already_used_this_run:
+        return base
+
+    return make_unique_path(base, used_output_keys)
+
+
+def format_exception(exc: BaseException) -> str:
+    """
+    Create a readable message from normal exceptions and pywin32 COM errors.
+    """
+    if pywintypes is not None and isinstance(exc, pywintypes.com_error):
+        parts = []
+
+        if exc.args:
+            parts.append(str(exc.args[1] if len(exc.args) > 1 else exc.args[0]))
+
+        try:
+            excepinfo = exc.args[2]
+            if excepinfo:
+                source = excepinfo[1]
+                description = excepinfo[2]
+
+                if source:
+                    parts.append(str(source))
+
+                if description:
+                    parts.append(str(description))
+        except Exception:
+            pass
+
+        return " - ".join(p for p in parts if p) or repr(exc)
+
+    return str(exc) or repr(exc)
+
+
+def try_set(obj, attr: str, value) -> None:
+    """
+    Safely set a COM property when it exists.
+
+    Publisher versions differ, so missing properties are ignored.
+    """
+    try:
+        setattr(obj, attr, value)
+    except Exception:
+        pass
+
+
+def open_publisher_document(app, source_pub: Path):
+    """
+    Open a Publisher document using positional parameters so it works with
+    late-bound COM automation.
+
+    Publisher Application.Open parameters are commonly:
+      FileName, ReadOnly, AddToRecentFiles, SaveChanges, OpenConflictDocument
+    """
+    try:
+        doc = app.Open(str(source_pub), True, False, PB_DO_NOT_SAVE_CHANGES, False)
+    except TypeError:
+        # Older Publisher versions may expose only four parameters.
+        doc = app.Open(str(source_pub), True, False, PB_DO_NOT_SAVE_CHANGES)
+
+    if doc is None:
+        doc = app.ActiveDocument
+
+    return doc
+
+
+def close_publisher_document(doc) -> None:
+    """
+    Close a Publisher document without saving changes.
+    """
+    try:
+        doc.Close(PB_DO_NOT_SAVE_CHANGES)
+    except TypeError:
+        try:
+            doc.Close()
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def export_document_to_pdf(
+    doc,
+    target_pdf: Path,
+    settings: ConversionSettings,
+) -> None:
+    """
+    Export a Publisher document to PDF using Publisher's fixed-format exporter.
+
+    The first call uses keyword arguments because it is clearer.
+    The fallback uses positional arguments because some Publisher/pywin32
+    combinations do not accept named arguments reliably.
+    """
+    target_pdf_string = str(target_pdf)
+
+    try:
+        doc.ExportAsFixedFormat(
+            Format=PB_FIXED_FORMAT_TYPE_PDF,
+            FileName=target_pdf_string,
+            Intent=settings.intent,
+            IncludeDocumentProperties=settings.include_document_properties,
+            PrintStyle=settings.print_style,
+            DocStructureTags=True,
+            BitmapMissingFonts=True,
+            UseISO19005_1=settings.use_pdfa,
+        )
+        return
+
+    except Exception as first_error:
+        try:
+            try:
+                page_count = int(doc.Pages.Count)
+            except Exception:
+                page_count = 1
+
+            # Publisher ExportAsFixedFormat positional order:
+            #
+            # Format,
+            # FileName,
+            # Intent,
+            # IncludeDocumentProperties,
+            # ColorDownsampleTarget,
+            # ColorDownsampleThreshold,
+            # OneBitDownsampleTarget,
+            # OneBitDownsampleThreshold,
+            # From,
+            # To,
+            # Copies,
+            # Collate,
+            # PrintStyle,
+            # DocStructureTags,
+            # BitmapMissingFonts,
+            # UseISO19005_1
+            doc.ExportAsFixedFormat(
+                PB_FIXED_FORMAT_TYPE_PDF,
+                target_pdf_string,
+                settings.intent,
+                settings.include_document_properties,
+                300,
+                450,
+                1200,
+                1800,
+                1,
+                page_count,
+                1,
+                True,
+                settings.print_style,
+                True,
+                True,
+                settings.use_pdfa,
+            )
+            return
+
+        except Exception as second_error:
+            first = format_exception(first_error)
+            second = format_exception(second_error)
+
+            raise RuntimeError(
+                f"Export failed. Keyword call error: {first}. "
+                f"Positional call error: {second}."
+            ) from second_error
+
+
+def partial_pdf_path(target_pdf: Path) -> Path:
+    """
+    Return the temporary path a PDF is exported to before being moved into
+    place. It lives beside the target so the final move is a same-volume
+    rename, and is deterministic so a timed-out conversion can clean it up.
+    """
+    return target_pdf.with_name(f"~{target_pdf.stem}.partial.pdf")
+
+
+def remove_file_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def write_pdf_atomically(target_pdf: Path, write_to) -> None:
+    """
+    Call write_to(partial_path) to produce a PDF, then move it onto target_pdf.
+
+    The target is only touched once a complete, non-empty PDF exists, so a
+    failed or timed-out export never destroys an existing PDF (when
+    overwriting) or leaves a truncated one behind.
+    """
+    target_pdf.parent.mkdir(parents=True, exist_ok=True)
+    partial = partial_pdf_path(target_pdf)
+    remove_file_quietly(partial)
+
+    try:
+        write_to(partial)
+
+        if not partial.exists() or partial.stat().st_size == 0:
+            raise RuntimeError("Publisher reported success, but the PDF was not created.")
+
+        try:
+            os.replace(partial, target_pdf)
+        except PermissionError as exc:
+            raise RuntimeError(
+                f"Could not replace {target_pdf.name}. "
+                "Is it open in another program?"
+            ) from exc
+    finally:
+        remove_file_quietly(partial)
+
+
+def convert_one_file(
+    source_pub: Path,
+    target_pdf: Path,
+    settings: ConversionSettings,
+) -> None:
+    """
+    Convert one .pub file to one .pdf file.
+
+    A fresh Publisher instance is used for each file. This is slower than
+    reusing one instance, but it is more reliable for bulk conversion because
+    one bad document is less likely to poison the whole batch.
+    """
+    if DispatchEx is None:
+        raise RuntimeError("pywin32 is not installed. Run: py -m pip install pywin32")
+
+    app = None
+    doc = None
+
+    try:
+        app = DispatchEx("Publisher.Application")
+
+        try_set(app, "AutomationSecurity", MSO_AUTOMATION_SECURITY_FORCE_DISABLE)
+        try_set(app, "ScreenUpdating", False)
+        try_set(app, "DisplayAlerts", False)
+        try_set(app, "Visible", bool(settings.show_publisher_window))
+
+        doc = open_publisher_document(app, source_pub)
+
+        try:
+            app.ActiveWindow.Visible = bool(settings.show_publisher_window)
+        except Exception:
+            pass
+
+        write_pdf_atomically(
+            target_pdf,
+            lambda partial: export_document_to_pdf(doc, partial, settings),
+        )
+
+    finally:
+        if doc is not None:
+            close_publisher_document(doc)
+            doc = None
+
+        if app is not None:
+            try:
+                app.Quit()
+            except Exception:
+                pass
+
+            app = None
+
+        gc.collect()
+
+
+def _list_publisher_pids() -> set[int]:
+    """
+    Return the PIDs of all currently running MSPUB.EXE (Publisher) processes.
+
+    Used to detect which Publisher process a timed-out conversion started,
+    so it can be force-closed. Returns an empty set on non-Windows platforms
+    or if the process list cannot be read for any reason.
+    """
+    if not is_windows():
+        return set()
+
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        output = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq MSPUB.EXE", "/FO", "CSV", "/NH"],
+            creationflags=creationflags,
+            stderr=subprocess.DEVNULL,
+        ).decode("oem", errors="ignore")
+    except Exception:
+        return set()
+
+    pids: set[int] = set()
+
+    for line in output.splitlines():
+        fields = [field.strip('"') for field in line.strip().split('","')]
+
+        if len(fields) >= 2 and fields[0].upper() == "MSPUB.EXE":
+            try:
+                pids.add(int(fields[1]))
+            except ValueError:
+                continue
+
+    return pids
+
+
+def _force_kill_process(pid: int) -> None:
+    """Force-terminate a process (and its children) by PID."""
+    if not is_windows():
+        return
+
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            creationflags=creationflags,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def convert_one_file_with_timeout(
+    source_pub: Path,
+    target_pdf: Path,
+    settings: ConversionSettings,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """
+    Run convert_one_file() with a timeout so one stuck document cannot
+    freeze the whole batch, and so Stop can abandon the current file.
+
+    Publisher can block indefinitely on a modal dialog (a corrupted file,
+    a password-protected file, a missing add-in, etc.) even with
+    DisplayAlerts turned off. Because that block happens inside a
+    synchronous COM call, the only way to recover is to run the conversion
+    on its own thread and, if it doesn't finish in time (or the user
+    stops the batch), force-close the Publisher process that thread is
+    stuck talking to. Killing the process unblocks the COM call (with an
+    error), so the helper thread is not left running forever, and it lets
+    the batch move on to the next file.
+
+    A timeout of 0 disables the time limit, but Stop still works.
+    """
+    timeout = settings.timeout_seconds
+    deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
+
+    pids_before = _list_publisher_pids()
+    outcome: dict[str, object] = {}
+
+    def _run() -> None:
+        if pythoncom is not None:
+            pythoncom.CoInitialize()
+
+        try:
+            convert_one_file(source_pub, target_pdf, settings)
+        except BaseException:
+            outcome["exc_info"] = sys.exc_info()
+        finally:
+            if pythoncom is not None:
+                pythoncom.CoUninitialize()
+
+    conversion_thread = threading.Thread(target=_run, daemon=True)
+    conversion_thread.start()
+
+    cancelled = False
+
+    while conversion_thread.is_alive():
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+
+        conversion_thread.join(0.2)
+
+    if conversion_thread.is_alive():
+        newly_started = _list_publisher_pids() - pids_before
+
+        for pid in newly_started:
+            _force_kill_process(pid)
+
+        # Give the helper thread a moment to unwind now that Publisher is
+        # gone, then make sure no half-written PDF is left behind.
+        conversion_thread.join(5)
+        remove_file_quietly(partial_pdf_path(target_pdf))
+
+        if cancelled:
+            raise CancelledError()
+
+        if newly_started:
+            detail = f"Force-closed Publisher process(es): {sorted(newly_started)}."
+        else:
+            detail = "Could not identify the Publisher process to close it automatically."
+
+        raise TimeoutError(
+            f"Conversion did not finish within {timeout:.0f}s and appeared to be stuck "
+            f"(Publisher may have been waiting on a dialog). {detail}"
+        )
+
+    exc_info = outcome.get("exc_info")
+    if exc_info is not None:
+        exc_type, exc_value, exc_tb = exc_info
+        raise exc_value.with_traceback(exc_tb)
+
+
+class ConversionWorker(threading.Thread):
+    def __init__(
+        self,
+        files: list[Path],
+        source_roots: dict[str, Path | None],
+        settings: ConversionSettings,
+        ui_queue: queue.Queue,
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ):
+        super().__init__(daemon=True)
+        self.files = files
+        self.source_roots = source_roots
+        self.settings = settings
+        self.ui_queue = ui_queue
+        self.cancel_event = cancel_event
+        self.pause_event = pause_event
+
+    def emit(self, kind: str, *payload) -> None:
+        self.ui_queue.put((kind, *payload))
+
+    def run(self) -> None:
+        if pythoncom is None:
+            self.emit("fatal", "pywin32 is not installed. Run: py -m pip install pywin32")
+            return
+
+        pythoncom.CoInitialize()
+
+        succeeded = 0
+        failed = 0
+        used_output_keys: set[str] = set()
+
+        try:
+            self.emit("progress_setup", len(self.files))
+
+            for index, source_pub in enumerate(self.files, start=1):
+                while self.pause_event.is_set():
+                    if self.cancel_event.is_set():
+                        raise CancelledError()
+                    time.sleep(0.1)
+
+                if self.cancel_event.is_set():
+                    raise CancelledError()
+
+                try:
+                    source_root = self.source_roots.get(normalize_key(source_pub))
+                    target_pdf = target_pdf_path(
+                        source_pub,
+                        self.settings,
+                        used_output_keys,
+                        source_root=source_root,
+                    )
+
+                    used_output_keys.add(normalize_key(target_pdf))
+
+                    self.emit("file_status", str(source_pub), "Converting")
+                    self.emit(
+                        "log",
+                        f"[{index}/{len(self.files)}] {source_pub} -> {target_pdf}",
+                    )
+
+                    convert_one_file_with_timeout(
+                        source_pub,
+                        target_pdf,
+                        self.settings,
+                        cancel_event=self.cancel_event,
+                    )
+
+                    succeeded += 1
+                    self.emit("file_status", str(source_pub), "Done")
+                    self.emit("output", str(target_pdf))
+                    self.emit("log", f"  OK: {target_pdf}")
+
+                except CancelledError:
+                    self.emit("file_status", str(source_pub), "Cancelled")
+                    self.emit("log", f"  CANCELLED: {source_pub}")
+                    raise
+
+                except TimeoutError as exc:
+                    failed += 1
+                    self.emit("file_status", str(source_pub), "Timed out")
+                    self.emit("log", f"  TIMED OUT: {source_pub}")
+                    self.emit("log", f"  {format_exception(exc)}")
+                    self.emit("debug", traceback.format_exc())
+
+                except Exception as exc:
+                    failed += 1
+                    self.emit("file_status", str(source_pub), "Failed")
+                    self.emit("log", f"  FAILED: {source_pub}")
+                    self.emit("log", f"  {format_exception(exc)}")
+                    self.emit("debug", traceback.format_exc())
+
+                finally:
+                    self.emit("progress", index)
+
+            self.emit("done", succeeded, failed, False)
+
+        except CancelledError:
+            self.emit("done", succeeded, failed, True)
+
+        finally:
+            pythoncom.CoUninitialize()

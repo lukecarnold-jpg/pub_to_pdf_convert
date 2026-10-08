@@ -3,7 +3,13 @@ name: Build EXE
 on:
   push:
     branches: [main]
+    # Pushing a tag like v1.2.0 builds the EXE and publishes it as a
+    # GitHub Release with that version.
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,6 +21,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # On a release tag, stamp the tag's version into the build so the
+      # window title always matches the release (v1.2.0 -> "1.2.0").
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring(1)
+          $text = (Get-Content version.py -Raw) -replace 'APP_VERSION = ".*"', "APP_VERSION = `"$version`""
+          Set-Content version.py $text -NoNewline
+          Select-String -Path version.py -Pattern 'APP_VERSION'
 
       # Runs the same build_exe.bat a person following the README would run,
       # so this exercises the real, documented build path.
@@ -45,3 +62,10 @@ jobs:
           name: pub_to_pdf_convert-windows-exe
           path: Release/pub_to_pdf_convert.exe
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" "Release/pub_to_pdf_convert.exe" --title "${{ github.ref_name }}" --generate-notes

@@ -68,6 +68,11 @@ python main.py
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
 8. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
 
+### Theme troubleshooting
+
+- The app works without either theme package; it then uses standard Tk styling.
+- If the modern theme doesn't appear, check that `ttkbootstrap` is installed (`py -m pip show ttkbootstrap`) and restart the app. If it fails to install, run `py -m pip install --upgrade pip setuptools` and try again.
+
 ## Building the Portable App (EXE)
 
 A standalone, portable Windows executable can be created using `pyinstaller`. This bundles the Python environment and all dependencies into a single `.exe` file.
@@ -85,6 +90,8 @@ py -m pip install -r requirements.txt
 ```powershell
 build_exe.bat
 ```
+
+All PyInstaller options (bundled data, hidden imports, icon, UPX off) live in `pub_to_pdf_convert.spec`; `build_exe.bat` and CI both build from it, so change build settings there.
 
 3. After the build finishes, the executable will be available at:
 
@@ -119,7 +126,16 @@ build_exe.bat C:\Dev
 
 ### CI builds
 
-`.github/workflows/build.yml` runs `build_exe.bat` on a Windows GitHub Actions runner on every push to `main` (and on demand via **Run workflow**), smoke-tests that the resulting EXE launches without crashing, and uploads it as a downloadable build artifact from the workflow run. It can't exercise actual Publisher-to-PDF conversion, since Microsoft Publisher isn't available on hosted runners — that still needs to be verified manually on a Windows machine with Publisher installed.
+`.github/workflows/build.yml` runs `build_exe.bat` on a Windows GitHub Actions runner on every push to `main` (and on demand via **Run workflow**), smoke-tests that the resulting EXE launches without crashing, and uploads it as a downloadable build artifact from the workflow run.
+
+To publish a release, push a version tag:
+
+```powershell
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+The workflow stamps the tag's version into the build (so the window title matches) and attaches the EXE to a GitHub Release with auto-generated notes. It can't exercise actual Publisher-to-PDF conversion, since Microsoft Publisher isn't available on hosted runners — that still needs to be verified manually on a Windows machine with Publisher installed.
 
 ## Notes
 
@@ -130,7 +146,12 @@ build_exe.bat C:\Dev
 
 ## Files
 
-- `main.py` — main application script and GUI implementation.
-- `tests/test_conversion_logic.py` — unit tests for the conversion logic and worker, runnable on any OS without Publisher installed (`python -m unittest discover -s tests`).
+- `main.py` — entry point.
+- `converter.py` — conversion logic: Publisher COM automation, output paths, safe export, timeout/cancel handling, and the batch worker. No GUI dependencies.
+- `gui.py` — the Tkinter desktop interface.
+- `app_settings.py` — per-user app data location and validation of remembered settings.
+- `version.py` — the app version (set from the tag on release builds).
+- `pub_to_pdf_convert.spec` — PyInstaller build configuration.
+- `tests/` — unit tests for the conversion logic, worker and settings, runnable on any OS without Publisher or tkinter (`python -m unittest discover -s tests`).
 - `.github/workflows/tests.yml` — CI workflow that runs the test suite on every push and pull request.
 - `DEV_HISTORY.md` — a chronological record of the project's development history.

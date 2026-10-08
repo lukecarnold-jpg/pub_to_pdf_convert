@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import main  # noqa: E402
+import converter  # noqa: E402
 
 
 class DummyPythonCom:
@@ -36,19 +36,19 @@ class ConversionPathTests(unittest.TestCase):
             source_file.write_text("x", encoding="utf-8")
             output_root.mkdir(parents=True)
 
-            settings = main.ConversionSettings(
+            settings = converter.ConversionSettings(
                 output_mode="chosen_folder",
                 output_folder=output_root,
                 overwrite_existing=False,
                 include_document_properties=True,
                 use_pdfa=False,
                 show_publisher_window=False,
-                intent=main.PB_INTENT_PRINTING,
-                print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+                intent=converter.PB_INTENT_PRINTING,
+                print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
                 preserve_subfolders=True,
             )
 
-            result = main.target_pdf_path(
+            result = converter.target_pdf_path(
                 source_file,
                 settings,
                 used_output_keys=set(),
@@ -63,20 +63,20 @@ class ConversionPathTests(unittest.TestCase):
             source_file = root / "example.pub"
             source_file.write_text("x", encoding="utf-8")
 
-            settings = main.ConversionSettings(
+            settings = converter.ConversionSettings(
                 output_mode="same_folder",
                 output_folder=None,
                 overwrite_existing=False,
                 include_document_properties=True,
                 use_pdfa=False,
                 show_publisher_window=False,
-                intent=main.PB_INTENT_PRINTING,
-                print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+                intent=converter.PB_INTENT_PRINTING,
+                print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
                 preserve_subfolders=False,
             )
 
-            used = {main.normalize_key(root / "example.pdf")}
-            result = main.target_pdf_path(source_file, settings, used_output_keys=used)
+            used = {converter.normalize_key(root / "example.pdf")}
+            result = converter.target_pdf_path(source_file, settings, used_output_keys=used)
 
             self.assertEqual(result, root / "example (2).pdf")
 
@@ -89,33 +89,33 @@ class WorkerFlowTests(unittest.TestCase):
             for path in source_files:
                 path.write_text("x", encoding="utf-8")
 
-            settings = main.ConversionSettings(
+            settings = converter.ConversionSettings(
                 output_mode="same_folder",
                 output_folder=None,
                 overwrite_existing=False,
                 include_document_properties=True,
                 use_pdfa=False,
                 show_publisher_window=False,
-                intent=main.PB_INTENT_PRINTING,
-                print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+                intent=converter.PB_INTENT_PRINTING,
+                print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
                 preserve_subfolders=False,
             )
 
             ui_queue = queue.Queue()
-            cancel_event = main.threading.Event()
-            pause_event = main.threading.Event()
+            cancel_event = converter.threading.Event()
+            pause_event = converter.threading.Event()
 
-            original_pythoncom = main.pythoncom
-            original_convert = main.convert_one_file
+            original_pythoncom = converter.pythoncom
+            original_convert = converter.convert_one_file
 
             def fake_convert(_src, dst, _settings):
                 dst.write_text("pdf", encoding="utf-8")
 
             try:
-                main.pythoncom = DummyPythonCom
-                main.convert_one_file = fake_convert
+                converter.pythoncom = DummyPythonCom
+                converter.convert_one_file = fake_convert
 
-                worker = main.ConversionWorker(
+                worker = converter.ConversionWorker(
                     source_files,
                     {},
                     settings,
@@ -125,8 +125,8 @@ class WorkerFlowTests(unittest.TestCase):
                 )
                 worker.run()
             finally:
-                main.pythoncom = original_pythoncom
-                main.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
 
             messages = []
             while not ui_queue.empty():
@@ -140,28 +140,28 @@ class WorkerFlowTests(unittest.TestCase):
             source_file = root / "a.pub"
             source_file.write_text("x", encoding="utf-8")
 
-            settings = main.ConversionSettings(
+            settings = converter.ConversionSettings(
                 output_mode="same_folder",
                 output_folder=None,
                 overwrite_existing=False,
                 include_document_properties=True,
                 use_pdfa=False,
                 show_publisher_window=False,
-                intent=main.PB_INTENT_PRINTING,
-                print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+                intent=converter.PB_INTENT_PRINTING,
+                print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
                 preserve_subfolders=False,
             )
 
             ui_queue = queue.Queue()
-            cancel_event = main.threading.Event()
-            pause_event = main.threading.Event()
+            cancel_event = converter.threading.Event()
+            pause_event = converter.threading.Event()
             cancel_event.set()
 
-            original_pythoncom = main.pythoncom
+            original_pythoncom = converter.pythoncom
 
             try:
-                main.pythoncom = DummyPythonCom
-                worker = main.ConversionWorker(
+                converter.pythoncom = DummyPythonCom
+                worker = converter.ConversionWorker(
                     [source_file],
                     {},
                     settings,
@@ -171,7 +171,7 @@ class WorkerFlowTests(unittest.TestCase):
                 )
                 worker.run()
             finally:
-                main.pythoncom = original_pythoncom
+                converter.pythoncom = original_pythoncom
 
             messages = []
             while not ui_queue.empty():
@@ -187,37 +187,37 @@ class WorkerFlowTests(unittest.TestCase):
             for path in source_files:
                 path.write_text("x", encoding="utf-8")
 
-            settings = main.ConversionSettings(
+            settings = converter.ConversionSettings(
                 output_mode="same_folder",
                 output_folder=None,
                 overwrite_existing=False,
                 include_document_properties=True,
                 use_pdfa=False,
                 show_publisher_window=False,
-                intent=main.PB_INTENT_PRINTING,
-                print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+                intent=converter.PB_INTENT_PRINTING,
+                print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
                 timeout_seconds=0,
             )
 
             ui_queue = queue.Queue()
-            cancel_event = main.threading.Event()
-            pause_event = main.threading.Event()
+            cancel_event = converter.threading.Event()
+            pause_event = converter.threading.Event()
 
             def stuck_convert(_src, _dst, _settings):
                 cancel_event.set()
                 time.sleep(1)
 
-            original_pythoncom = main.pythoncom
-            original_convert = main.convert_one_file
+            original_pythoncom = converter.pythoncom
+            original_convert = converter.convert_one_file
             try:
-                main.pythoncom = DummyPythonCom
-                main.convert_one_file = stuck_convert
-                main.ConversionWorker(
+                converter.pythoncom = DummyPythonCom
+                converter.convert_one_file = stuck_convert
+                converter.ConversionWorker(
                     source_files, {}, settings, ui_queue, cancel_event, pause_event
                 ).run()
             finally:
-                main.pythoncom = original_pythoncom
-                main.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
 
             messages = []
             while not ui_queue.empty():
@@ -230,15 +230,15 @@ class WorkerFlowTests(unittest.TestCase):
 
 class TimeoutGuardTests(unittest.TestCase):
     def _settings(self, timeout_seconds):
-        return main.ConversionSettings(
+        return converter.ConversionSettings(
             output_mode="same_folder",
             output_folder=None,
             overwrite_existing=False,
             include_document_properties=True,
             use_pdfa=False,
             show_publisher_window=False,
-            intent=main.PB_INTENT_PRINTING,
-            print_style=main.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
+            intent=converter.PB_INTENT_PRINTING,
+            print_style=converter.PB_PRINT_STYLE_ONE_PAGE_PER_SHEET,
             preserve_subfolders=False,
             timeout_seconds=timeout_seconds,
         )
@@ -253,15 +253,15 @@ class TimeoutGuardTests(unittest.TestCase):
             def fake_convert(_src, dst, _settings):
                 dst.write_text("pdf", encoding="utf-8")
 
-            original_convert = main.convert_one_file
-            original_pythoncom = main.pythoncom
+            original_convert = converter.convert_one_file
+            original_pythoncom = converter.pythoncom
             try:
-                main.convert_one_file = fake_convert
-                main.pythoncom = DummyPythonCom
-                main.convert_one_file_with_timeout(source, target, self._settings(5))
+                converter.convert_one_file = fake_convert
+                converter.pythoncom = DummyPythonCom
+                converter.convert_one_file_with_timeout(source, target, self._settings(5))
             finally:
-                main.convert_one_file = original_convert
-                main.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
 
             self.assertTrue(target.exists())
 
@@ -275,16 +275,16 @@ class TimeoutGuardTests(unittest.TestCase):
             def failing_convert(_src, _dst, _settings):
                 raise RuntimeError("boom")
 
-            original_convert = main.convert_one_file
-            original_pythoncom = main.pythoncom
+            original_convert = converter.convert_one_file
+            original_pythoncom = converter.pythoncom
             try:
-                main.convert_one_file = failing_convert
-                main.pythoncom = DummyPythonCom
+                converter.convert_one_file = failing_convert
+                converter.pythoncom = DummyPythonCom
                 with self.assertRaises(RuntimeError):
-                    main.convert_one_file_with_timeout(source, target, self._settings(5))
+                    converter.convert_one_file_with_timeout(source, target, self._settings(5))
             finally:
-                main.convert_one_file = original_convert
-                main.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
 
     def test_raises_timeout_error_on_stuck_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -296,16 +296,16 @@ class TimeoutGuardTests(unittest.TestCase):
             def stuck_convert(_src, _dst, _settings):
                 time.sleep(2)
 
-            original_convert = main.convert_one_file
-            original_pythoncom = main.pythoncom
+            original_convert = converter.convert_one_file
+            original_pythoncom = converter.pythoncom
             try:
-                main.convert_one_file = stuck_convert
-                main.pythoncom = DummyPythonCom
+                converter.convert_one_file = stuck_convert
+                converter.pythoncom = DummyPythonCom
                 with self.assertRaises(TimeoutError):
-                    main.convert_one_file_with_timeout(source, target, self._settings(0.2))
+                    converter.convert_one_file_with_timeout(source, target, self._settings(0.2))
             finally:
-                main.convert_one_file = original_convert
-                main.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
 
     def test_zero_timeout_disables_the_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -320,12 +320,12 @@ class TimeoutGuardTests(unittest.TestCase):
                 calls.append((src, dst))
                 dst.write_text("pdf", encoding="utf-8")
 
-            original_convert = main.convert_one_file
+            original_convert = converter.convert_one_file
             try:
-                main.convert_one_file = fake_convert
-                main.convert_one_file_with_timeout(source, target, self._settings(0))
+                converter.convert_one_file = fake_convert
+                converter.convert_one_file_with_timeout(source, target, self._settings(0))
             finally:
-                main.convert_one_file = original_convert
+                converter.convert_one_file = original_convert
 
             self.assertEqual(calls, [(source, target)])
 
@@ -338,21 +338,21 @@ class TimeoutGuardTests(unittest.TestCase):
             source.write_text("x", encoding="utf-8")
 
             def stuck_convert(_src, dst, _settings):
-                main.partial_pdf_path(dst).write_text("half", encoding="utf-8")
+                converter.partial_pdf_path(dst).write_text("half", encoding="utf-8")
                 time.sleep(1)
 
-            original_convert = main.convert_one_file
-            original_pythoncom = main.pythoncom
+            original_convert = converter.convert_one_file
+            original_pythoncom = converter.pythoncom
             try:
-                main.convert_one_file = stuck_convert
-                main.pythoncom = DummyPythonCom
+                converter.convert_one_file = stuck_convert
+                converter.pythoncom = DummyPythonCom
                 with self.assertRaises(TimeoutError):
-                    main.convert_one_file_with_timeout(source, target, self._settings(0.2))
+                    converter.convert_one_file_with_timeout(source, target, self._settings(0.2))
             finally:
-                main.convert_one_file = original_convert
-                main.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
 
-            self.assertFalse(main.partial_pdf_path(target).exists())
+            self.assertFalse(converter.partial_pdf_path(target).exists())
             self.assertFalse(target.exists())
 
     def test_cancel_abandons_current_file(self):
@@ -362,26 +362,26 @@ class TimeoutGuardTests(unittest.TestCase):
             target = root / "a.pdf"
             source.write_text("x", encoding="utf-8")
 
-            cancel_event = main.threading.Event()
+            cancel_event = converter.threading.Event()
 
             def stuck_convert(_src, _dst, _settings):
                 cancel_event.set()
                 time.sleep(1)
 
-            original_convert = main.convert_one_file
-            original_pythoncom = main.pythoncom
+            original_convert = converter.convert_one_file
+            original_pythoncom = converter.pythoncom
             try:
-                main.convert_one_file = stuck_convert
-                main.pythoncom = DummyPythonCom
+                converter.convert_one_file = stuck_convert
+                converter.pythoncom = DummyPythonCom
                 started = time.monotonic()
-                with self.assertRaises(main.CancelledError):
+                with self.assertRaises(converter.CancelledError):
                     # No time limit: only the cancel can end this early.
-                    main.convert_one_file_with_timeout(
+                    converter.convert_one_file_with_timeout(
                         source, target, self._settings(0), cancel_event=cancel_event
                     )
             finally:
-                main.convert_one_file = original_convert
-                main.pythoncom = original_pythoncom
+                converter.convert_one_file = original_convert
+                converter.pythoncom = original_pythoncom
 
             self.assertLess(time.monotonic() - started, 5)
 
@@ -392,10 +392,10 @@ class AtomicWriteTests(unittest.TestCase):
             target = Path(tmp) / "a.pdf"
             target.write_text("old", encoding="utf-8")
 
-            main.write_pdf_atomically(target, lambda p: p.write_text("new", encoding="utf-8"))
+            converter.write_pdf_atomically(target, lambda p: p.write_text("new", encoding="utf-8"))
 
             self.assertEqual(target.read_text(encoding="utf-8"), "new")
-            self.assertFalse(main.partial_pdf_path(target).exists())
+            self.assertFalse(converter.partial_pdf_path(target).exists())
 
     def test_failed_export_keeps_existing_pdf(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,53 +407,20 @@ class AtomicWriteTests(unittest.TestCase):
                 raise RuntimeError("export failed")
 
             with self.assertRaises(RuntimeError):
-                main.write_pdf_atomically(target, failing_export)
+                converter.write_pdf_atomically(target, failing_export)
 
             self.assertEqual(target.read_text(encoding="utf-8"), "old")
-            self.assertFalse(main.partial_pdf_path(target).exists())
+            self.assertFalse(converter.partial_pdf_path(target).exists())
 
     def test_empty_export_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "sub" / "a.pdf"
 
             with self.assertRaises(RuntimeError):
-                main.write_pdf_atomically(target, lambda p: p.write_bytes(b""))
+                converter.write_pdf_atomically(target, lambda p: p.write_bytes(b""))
 
             self.assertFalse(target.exists())
-            self.assertFalse(main.partial_pdf_path(target).exists())
-
-
-class SettingsTests(unittest.TestCase):
-    def test_keeps_valid_values(self):
-        data = {
-            "output_mode": "chosen_folder",
-            "intent_label": next(iter(main.INTENT_CHOICES)),
-            "print_style_label": "Envelope",
-            "timeout_seconds": 120,
-            "use_pdfa": True,
-            "output_folder": "C:/out",
-        }
-
-        self.assertEqual(main.sanitize_settings(data), data)
-
-    def test_drops_invalid_and_unknown_values(self):
-        data = {
-            "output_mode": "somewhere_else",
-            "intent_label": "A label from an older version",
-            "print_style_label": ["not", "a", "string"],
-            "timeout_seconds": -5,
-            "use_pdfa": "yes",
-            "unknown_key": 1,
-        }
-
-        self.assertEqual(main.sanitize_settings(data), {})
-
-    def test_rejects_non_dict(self):
-        self.assertEqual(main.sanitize_settings(["a"]), {})
-        self.assertEqual(main.sanitize_settings(None), {})
-
-    def test_bool_is_not_a_timeout(self):
-        self.assertEqual(main.sanitize_settings({"timeout_seconds": True}), {})
+            self.assertFalse(converter.partial_pdf_path(target).exists())
 
 
 class FolderScanTests(unittest.TestCase):
@@ -464,14 +431,14 @@ class FolderScanTests(unittest.TestCase):
             for name in ("b.pub", "A.PUB", "~$b.pub", "notes.txt", "nested/c.pub"):
                 (root / name).write_text("x", encoding="utf-8")
 
-            flat = [p.name for p in main.iter_pub_files(root, recursive=False)]
-            deep = [p.name for p in main.iter_pub_files(root, recursive=True)]
+            flat = [p.name for p in converter.iter_pub_files(root, recursive=False)]
+            deep = [p.name for p in converter.iter_pub_files(root, recursive=True)]
 
             self.assertEqual(flat, ["A.PUB", "b.pub"])
             self.assertEqual(deep, ["A.PUB", "b.pub", "c.pub"])
 
     @unittest.skipIf(
-        sys.platform.startswith("win") or (hasattr(main.os, "geteuid") and main.os.geteuid() == 0),
+        sys.platform.startswith("win") or (hasattr(converter.os, "geteuid") and converter.os.geteuid() == 0),
         "needs POSIX permissions as a non-root user",
     )
     def test_unreadable_subfolder_is_reported_and_skipped(self):
@@ -485,7 +452,7 @@ class FolderScanTests(unittest.TestCase):
             errors = []
             locked.chmod(0)
             try:
-                found = [p.name for p in main.iter_pub_files(root, True, on_error=errors.append)]
+                found = [p.name for p in converter.iter_pub_files(root, True, on_error=errors.append)]
             finally:
                 locked.chmod(0o755)
 
@@ -496,19 +463,53 @@ class FolderScanTests(unittest.TestCase):
 class OutputFolderTests(unittest.TestCase):
     def test_single_folder(self):
         outputs = [Path("/out/a.pdf"), Path("/out/b.pdf")]
-        self.assertEqual(main.output_folder_to_open(outputs), Path("/out"))
+        self.assertEqual(converter.output_folder_to_open(outputs), Path("/out"))
 
     def test_common_parent_of_several_folders(self):
         outputs = [Path("/out/x/a.pdf"), Path("/out/y/b.pdf")]
-        self.assertEqual(main.output_folder_to_open(outputs), Path("/out"))
+        self.assertEqual(converter.output_folder_to_open(outputs), Path("/out"))
 
     def test_falls_back_to_first_folder_when_only_root_is_shared(self):
         outputs = [Path("/x/a.pdf"), Path("/y/b.pdf")]
-        self.assertEqual(main.output_folder_to_open(outputs), Path("/x"))
+        self.assertEqual(converter.output_folder_to_open(outputs), Path("/x"))
 
     def test_nothing_converted(self):
-        self.assertIsNone(main.output_folder_to_open([]))
+        self.assertIsNone(converter.output_folder_to_open([]))
 
+
+
+class FormatExceptionTests(unittest.TestCase):
+    def test_uses_message(self):
+        self.assertEqual(converter.format_exception(RuntimeError("boom")), "boom")
+
+    def test_falls_back_to_repr_when_message_is_empty(self):
+        self.assertEqual(converter.format_exception(ValueError()), "ValueError()")
+
+    def test_formats_com_errors(self):
+        class FakeComError(Exception):
+            pass
+
+        class FakePywintypes:
+            com_error = FakeComError
+
+        error = FakeComError(
+            -2147352567,
+            "Exception occurred.",
+            (0, "Microsoft Publisher", "The file is corrupt.", None, 0, -2146827284),
+            None,
+        )
+
+        original = converter.pywintypes
+        try:
+            converter.pywintypes = FakePywintypes
+            message = converter.format_exception(error)
+        finally:
+            converter.pywintypes = original
+
+        self.assertEqual(
+            message,
+            "Exception occurred. - Microsoft Publisher - The file is corrupt.",
+        )
 
 if __name__ == "__main__":
     unittest.main()
