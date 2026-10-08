@@ -12,7 +12,7 @@ import threading
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -128,6 +128,64 @@ PRINT_STYLE_CHOICES = {
 }
 
 
+OUTPUT_MODES = ("same_folder", "chosen_folder")
+
+MAX_TIMEOUT_SECONDS = 3600
+
+
+def _is_bool(value) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_str(value) -> bool:
+    return isinstance(value, str)
+
+
+def _is_one_of(choices):
+    return lambda value: isinstance(value, str) and value in choices
+
+
+def _is_timeout(value) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= MAX_TIMEOUT_SECONDS
+    )
+
+
+# Every remembered setting, with a check its saved value must pass to be
+# restored. A value that fails (hand-edited file, or a label renamed in a
+# newer version) is dropped so the default is used instead.
+SETTINGS_VALIDATORS = {
+    "output_mode": _is_one_of(OUTPUT_MODES),
+    "output_folder": _is_str,
+    "include_subfolders": _is_bool,
+    "overwrite_existing": _is_bool,
+    "include_document_properties": _is_bool,
+    "use_pdfa": _is_bool,
+    "show_publisher_window": _is_bool,
+    "open_output_folder_var": _is_bool,
+    "intent_label": _is_one_of(INTENT_CHOICES),
+    "print_style_label": _is_one_of(PRINT_STYLE_CHOICES),
+    "preserve_subfolders": _is_bool,
+    "timeout_seconds": _is_timeout,
+    "bulk_source_folder": _is_str,
+    "bulk_output_folder": _is_str,
+}
+
+
+def sanitize_settings(data) -> dict:
+    """Return only the saved settings that are known and still valid."""
+    if not isinstance(data, dict):
+        return {}
+
+    return {
+        key: value
+        for key, value in data.items()
+        if key in SETTINGS_VALIDATORS and SETTINGS_VALIDATORS[key](value)
+    }
+
+
 @dataclass(frozen=True)
 class ConversionSettings:
     output_mode: str  # "same_folder" or "chosen_folder"
@@ -168,36 +226,45 @@ def is_windows_dark_mode() -> bool:
         return False
 
 
-def get_system_color_scheme() -> tuple[str, str, str]:
-    """Return (bg_primary, bg_secondary, fg_primary) for the current system theme."""
-    if HAS_TTKBOOTSTRAP:
-        return "#1e1e1e", "#2d2d2d", "#ffffff"
+@dataclass(frozen=True)
+class ThemeColors:
+    background: str
+    foreground: str
+    field_background: str
+    field_foreground: str
 
-    if is_windows_dark_mode():
-        return "#1e1e1e", "#2d2d2d", "#ffffff"
 
-    root = None
+def theme_colors(widget: tk.Misc) -> ThemeColors:
+    """
+    Return the colors of whatever ttk theme is currently active.
+
+    Reading them from ttk.Style (rather than hard-coding a palette) keeps
+    plain tk widgets such as tooltips and the log panel matching the theme
+    after it is switched at runtime, whichever theming library is in use.
+    """
+    style = ttk.Style(widget)
+
+    def lookup(style_name: str, option: str, fallback: str) -> str:
+        try:
+            value = style.lookup(style_name, option)
+        except Exception:
+            value = ""
+        return str(value) if value else fallback
+
     try:
-        root = tk.Tk()
-        root.withdraw()
-        bg_primary = root.cget("bg")
-        rgb = root.winfo_rgb(bg_primary)
+        default_bg = str(widget.winfo_toplevel().cget("bg"))
     except Exception:
-        bg_primary = "#f0f0f0"
-        rgb = (65535, 65535, 65535)
-    finally:
-        if root is not None:
-            root.destroy()
+        default_bg = "#f0f0f0"
 
-    brightness = (rgb[0] + rgb[1] + rgb[2]) / (3 * 65535)
-    if brightness < 0.5:
-        bg_secondary = "#2d2d2d"
-        fg_primary = "#ffffff"
-    else:
-        bg_secondary = "#ffffff"
-        fg_primary = "#000000"
+    background = lookup("TFrame", "background", lookup(".", "background", default_bg))
+    foreground = lookup("TLabel", "foreground", lookup(".", "foreground", "#000000"))
 
-    return bg_primary, bg_secondary, fg_primary
+    return ThemeColors(
+        background=background,
+        foreground=foreground,
+        field_background=lookup("TEntry", "fieldbackground", background),
+        field_foreground=lookup("TEntry", "foreground", foreground),
+    )
 
 
 def normalize_key(path: Path) -> str:
@@ -278,17 +345,15 @@ class ToolTip:
         tw.wm_overrideredirect(True)
         tw.wm_geometry(f"+{x}+{y}")
         
-        # Windows 11 tooltip styling
-        bg_primary, _, fg_primary = get_system_color_scheme()
-        background = bg_primary if fg_primary == "#ffffff" else "#ffffe0"
-        foreground = fg_primary if fg_primary == "#ffffff" else "#000000"
+        # Match the active theme, so the tooltip follows runtime theme changes.
+        colors = theme_colors(self.widget)
 
         label = tk.Label(
             tw,
             text=self.text,
             justify=tk.LEFT,
-            background=background,
-            foreground=foreground,
+            background=colors.field_background,
+            foreground=colors.field_foreground,
             relief=tk.SOLID,
             borderwidth=1,
             font=("Segoe UI", 9) if HAS_TTKBOOTSTRAP else ("TkDefaultFont", 9),
@@ -304,23 +369,68 @@ class ToolTip:
             tw.destroy()
 
 
-def iter_pub_files(folder: Path, recursive: bool) -> Iterable[Path]:
+def iter_pub_files(
+    folder: Path,
+    recursive: bool,
+    on_error: Callable[[OSError], None] | None = None,
+) -> Iterable[Path]:
     """
     Yield .pub files from a folder.
 
     Temporary Publisher lock files such as ~$example.pub are skipped.
+
+    When recursing, a subfolder that can't be read (e.g. access denied) is
+    reported to on_error and skipped rather than aborting the whole scan.
+    An unreadable top-level folder still raises.
     """
-    paths = folder.rglob("*") if recursive else folder.iterdir()
+    if recursive:
+        def walk_error(exc: OSError) -> None:
+            if exc.filename is not None and normalize_key(Path(exc.filename)) == normalize_key(folder):
+                raise exc
+
+            if on_error is not None:
+                on_error(exc)
+
+        paths = [
+            Path(dirpath) / name
+            for dirpath, _dirnames, filenames in os.walk(folder, onerror=walk_error)
+            for name in filenames
+        ]
+    else:
+        paths = [path for path in folder.iterdir() if path.is_file()]
 
     for path in sorted(paths, key=lambda p: str(p).lower()):
-        if not path.is_file():
-            continue
-
         if path.name.startswith("~$"):
             continue
 
         if path.suffix.lower() == ".pub":
             yield path
+
+
+def output_folder_to_open(outputs: list[Path]) -> Path | None:
+    """
+    Pick the folder to show after a run: the one folder all PDFs went to,
+    or the deepest folder containing all of them. If the only shared
+    ancestor is a drive root (or there is none), fall back to the first
+    PDF's folder rather than opening an unhelpfully broad location.
+    """
+    parents = list(dict.fromkeys(path.parent for path in outputs))
+
+    if not parents:
+        return None
+
+    if len(parents) == 1:
+        return parents[0]
+
+    try:
+        common = Path(os.path.commonpath([str(p) for p in parents]))
+    except ValueError:
+        return parents[0]
+
+    if common == Path(common.anchor):
+        return parents[0]
+
+    return common
 
 
 def make_unique_path(path: Path, used_output_keys: set[str]) -> Path:
@@ -469,11 +579,6 @@ def export_document_to_pdf(
     The fallback uses positional arguments because some Publisher/pywin32
     combinations do not accept named arguments reliably.
     """
-    target_pdf.parent.mkdir(parents=True, exist_ok=True)
-
-    if target_pdf.exists() and settings.overwrite_existing:
-        target_pdf.unlink()
-
     target_pdf_string = str(target_pdf)
 
     try:
@@ -544,6 +649,51 @@ def export_document_to_pdf(
             ) from second_error
 
 
+def partial_pdf_path(target_pdf: Path) -> Path:
+    """
+    Return the temporary path a PDF is exported to before being moved into
+    place. It lives beside the target so the final move is a same-volume
+    rename, and is deterministic so a timed-out conversion can clean it up.
+    """
+    return target_pdf.with_name(f"~{target_pdf.stem}.partial.pdf")
+
+
+def remove_file_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def write_pdf_atomically(target_pdf: Path, write_to) -> None:
+    """
+    Call write_to(partial_path) to produce a PDF, then move it onto target_pdf.
+
+    The target is only touched once a complete, non-empty PDF exists, so a
+    failed or timed-out export never destroys an existing PDF (when
+    overwriting) or leaves a truncated one behind.
+    """
+    target_pdf.parent.mkdir(parents=True, exist_ok=True)
+    partial = partial_pdf_path(target_pdf)
+    remove_file_quietly(partial)
+
+    try:
+        write_to(partial)
+
+        if not partial.exists() or partial.stat().st_size == 0:
+            raise RuntimeError("Publisher reported success, but the PDF was not created.")
+
+        try:
+            os.replace(partial, target_pdf)
+        except PermissionError as exc:
+            raise RuntimeError(
+                f"Could not replace {target_pdf.name}. "
+                "Is it open in another program?"
+            ) from exc
+    finally:
+        remove_file_quietly(partial)
+
+
 def convert_one_file(
     source_pub: Path,
     target_pdf: Path,
@@ -577,10 +727,10 @@ def convert_one_file(
         except Exception:
             pass
 
-        export_document_to_pdf(doc, target_pdf, settings)
-
-        if not target_pdf.exists() or target_pdf.stat().st_size == 0:
-            raise RuntimeError("Publisher reported success, but the PDF was not created.")
+        write_pdf_atomically(
+            target_pdf,
+            lambda partial: export_document_to_pdf(doc, partial, settings),
+        )
 
     finally:
         if doc is not None:
@@ -654,25 +804,26 @@ def convert_one_file_with_timeout(
     source_pub: Path,
     target_pdf: Path,
     settings: ConversionSettings,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """
     Run convert_one_file() with a timeout so one stuck document cannot
-    freeze the whole batch.
+    freeze the whole batch, and so Stop can abandon the current file.
 
     Publisher can block indefinitely on a modal dialog (a corrupted file,
     a password-protected file, a missing add-in, etc.) even with
     DisplayAlerts turned off. Because that block happens inside a
     synchronous COM call, the only way to recover is to run the conversion
-    on its own thread and, if it doesn't finish in time, force-close the
-    Publisher process that thread is stuck talking to. Killing the process
-    unblocks the COM call (with an error), so the helper thread is not
-    left running forever, and it lets the batch move on to the next file.
+    on its own thread and, if it doesn't finish in time (or the user
+    stops the batch), force-close the Publisher process that thread is
+    stuck talking to. Killing the process unblocks the COM call (with an
+    error), so the helper thread is not left running forever, and it lets
+    the batch move on to the next file.
+
+    A timeout of 0 disables the time limit, but Stop still works.
     """
     timeout = settings.timeout_seconds
-
-    if not timeout or timeout <= 0:
-        convert_one_file(source_pub, target_pdf, settings)
-        return
+    deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
 
     pids_before = _list_publisher_pids()
     outcome: dict[str, object] = {}
@@ -691,13 +842,32 @@ def convert_one_file_with_timeout(
 
     conversion_thread = threading.Thread(target=_run, daemon=True)
     conversion_thread.start()
-    conversion_thread.join(timeout)
+
+    cancelled = False
+
+    while conversion_thread.is_alive():
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+
+        conversion_thread.join(0.2)
 
     if conversion_thread.is_alive():
         newly_started = _list_publisher_pids() - pids_before
 
         for pid in newly_started:
             _force_kill_process(pid)
+
+        # Give the helper thread a moment to unwind now that Publisher is
+        # gone, then make sure no half-written PDF is left behind.
+        conversion_thread.join(5)
+        remove_file_quietly(partial_pdf_path(target_pdf))
+
+        if cancelled:
+            raise CancelledError()
 
         if newly_started:
             detail = f"Force-closed Publisher process(es): {sorted(newly_started)}."
@@ -776,11 +946,22 @@ class ConversionWorker(threading.Thread):
                         f"[{index}/{len(self.files)}] {source_pub} -> {target_pdf}",
                     )
 
-                    convert_one_file_with_timeout(source_pub, target_pdf, self.settings)
+                    convert_one_file_with_timeout(
+                        source_pub,
+                        target_pdf,
+                        self.settings,
+                        cancel_event=self.cancel_event,
+                    )
 
                     succeeded += 1
                     self.emit("file_status", str(source_pub), "Done")
+                    self.emit("output", str(target_pdf))
                     self.emit("log", f"  OK: {target_pdf}")
+
+                except CancelledError:
+                    self.emit("file_status", str(source_pub), "Cancelled")
+                    self.emit("log", f"  CANCELLED: {source_pub}")
+                    raise
 
                 except TimeoutError as exc:
                     failed += 1
@@ -808,6 +989,10 @@ class ConversionWorker(threading.Thread):
             pythoncom.CoUninitialize()
 
 
+PAUSE_LABEL = "⏸ Pause"
+RESUME_LABEL = "▶ Resume"
+
+
 class PublisherPdfGui(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -820,9 +1005,6 @@ class PublisherPdfGui(tk.Tk):
         if icon_path.exists():
             self.iconbitmap(str(icon_path))
 
-        # Apply Windows 11 styling with Segoe UI font
-        self._apply_windows11_style()
-
         self.files: list[Path] = []
         self.file_keys: set[str] = set()
         self.file_source_roots: dict[str, Path | None] = {}
@@ -831,6 +1013,8 @@ class PublisherPdfGui(tk.Tk):
         self.cancel_event = threading.Event()
         self.pause_event = threading.Event()
         self.worker: ConversionWorker | None = None
+        self._close_when_stopped = False
+        self._run_outputs: list[Path] = []
 
         self.output_mode = tk.StringVar(value="same_folder")
         self.output_folder = tk.StringVar(value="")
@@ -851,7 +1035,8 @@ class PublisherPdfGui(tk.Tk):
         self.preserve_subfolders = tk.BooleanVar(value=True)
         self._ttkbootstrap_style = None
         self._ttkbootstrap_themes = ["darkly", "flatly", "litera", "minty", "solar", "superhero"]
-        self._ttkbootstrap_theme_index = 0
+        # Start on a dark or light theme to match the Windows app setting.
+        self._ttkbootstrap_theme_index = 0 if is_windows_dark_mode() else 1
 
         self.status_text = tk.StringVar(value="Add Publisher files to begin.")
         self.progress_info = tk.StringVar(value="")
@@ -868,17 +1053,28 @@ class PublisherPdfGui(tk.Tk):
         if HAS_TTKBOOTSTRAP:
             self._apply_ttkbootstrap_theme()
         else:
-            apply_sv_ttk_theme("dark")
+            apply_sv_ttk_theme("dark" if is_windows_dark_mode() else "light")
+
+        self._apply_theme_colors()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
 
         self.log_line(f"--- Application started (v{APP_VERSION}) ---")
 
-    def _apply_windows11_style(self) -> None:
-        """Apply Windows 11 Fluent Design colors and fonts."""
-        self.bg_primary, self.bg_secondary, self.fg_primary = get_system_color_scheme()
-        self.configure(bg=self.bg_primary)
+    def _apply_theme_colors(self) -> None:
+        """Recolor the plain tk widgets that ttk themes don't style themselves."""
+        colors = theme_colors(self)
+
+        try:
+            self.configure(bg=colors.background)
+            self.log.configure(
+                background=colors.field_background,
+                foreground=colors.field_foreground,
+                insertbackground=colors.field_foreground,
+            )
+        except tk.TclError:
+            pass
 
     def _apply_ttkbootstrap_theme(self) -> None:
         """Apply ttkbootstrap theme for modern Windows 11 look."""
@@ -1188,7 +1384,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.pause_btn = ttk.Button(
             action_row,
-            text="⏸ Pause",
+            text=PAUSE_LABEL,
             command=self.toggle_pause,
             state=tk.DISABLED,
         )
@@ -1254,7 +1450,13 @@ class PublisherPdfGui(tk.Tk):
         log_frame = ttk.LabelFrame(root, text="Log", padding=8)
         log_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.log = tk.Text(log_frame, height=10, wrap=tk.WORD, font=("Consolas", 9))
+        self.log = tk.Text(
+            log_frame,
+            height=10,
+            wrap=tk.WORD,
+            font=("Consolas", 9),
+            state=tk.DISABLED,
+        )
         self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         log_scroll = ttk.Scrollbar(
@@ -1288,6 +1490,7 @@ class PublisherPdfGui(tk.Tk):
 
             try:
                 self._ttkbootstrap_style.theme_use(next_theme)
+                self._apply_theme_colors()
                 self.status_text.set(f"Theme: {next_theme}")
             except Exception as exc:
                 messagebox.showwarning("Theme error", f"Could not switch theme:\n\n{exc}")
@@ -1298,6 +1501,7 @@ class PublisherPdfGui(tk.Tk):
             return
 
         apply_sv_ttk_theme("light" if current_theme == "dark" else "dark")
+        self._apply_theme_colors()
 
     def is_conversion_running(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
@@ -1307,10 +1511,23 @@ class PublisherPdfGui(tk.Tk):
         self.output_entry.configure(state=state)
         self.browse_output_btn.configure(state=state)
 
-    def log_line(self, text: str) -> None:
-        self.log.insert(tk.END, text + "\n")
-        self.log.see(tk.END)
+    _MAX_LOG_PANEL_LINES = 5000
 
+    def log_line(self, text: str) -> None:
+        self.log.configure(state=tk.NORMAL)
+        self.log.insert(tk.END, text + "\n")
+
+        # Keep the panel responsive on very large batches; the full history
+        # is still in the log file.
+        line_count = int(self.log.index("end-1c").split(".")[0])
+        if line_count > self._MAX_LOG_PANEL_LINES:
+            self.log.delete("1.0", f"{line_count - self._MAX_LOG_PANEL_LINES + 1}.0")
+
+        self.log.see(tk.END)
+        self.log.configure(state=tk.DISABLED)
+        self.log_to_file(text)
+
+    def log_to_file(self, text: str) -> None:
         if self._log_file_path is not None:
             try:
                 timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -1321,10 +1538,16 @@ class PublisherPdfGui(tk.Tk):
 
     def on_close(self) -> None:
         if self.is_conversion_running():
-            messagebox.showinfo(
+            if not messagebox.askyesno(
                 "Conversion in progress",
-                "A conversion is still running. Stop it first, then close the app.",
-            )
+                "A conversion is still running.\n\n"
+                "Stop it and close the app? The file currently being "
+                "converted will be abandoned.",
+            ):
+                return
+
+            self._close_when_stopped = True
+            self.stop_conversion()
             return
 
         self._save_settings()
@@ -1335,23 +1558,6 @@ class PublisherPdfGui(tk.Tk):
     # -----------------------------------------------------------------------
 
     _MAX_LOG_BYTES = 2 * 1024 * 1024
-
-    _SETTINGS_KEYS = (
-        "output_mode",
-        "output_folder",
-        "include_subfolders",
-        "overwrite_existing",
-        "include_document_properties",
-        "use_pdfa",
-        "show_publisher_window",
-        "open_output_folder_var",
-        "intent_label",
-        "print_style_label",
-        "preserve_subfolders",
-        "timeout_seconds",
-        "bulk_source_folder",
-        "bulk_output_folder",
-    )
 
     def _prepare_log_file(self) -> None:
         """
@@ -1384,12 +1590,9 @@ class PublisherPdfGui(tk.Tk):
         except Exception:
             return
 
-        for key in self._SETTINGS_KEYS:
-            if key not in data:
-                continue
-
+        for key, value in sanitize_settings(data).items():
             try:
-                getattr(self, key).set(data[key])
+                getattr(self, key).set(value)
             except Exception:
                 pass
 
@@ -1397,7 +1600,7 @@ class PublisherPdfGui(tk.Tk):
         """Persist the current settings for next launch. Best-effort only."""
         data = {}
 
-        for key in self._SETTINGS_KEYS:
+        for key in SETTINGS_VALIDATORS:
             try:
                 data[key] = getattr(self, key).get()
             except Exception:
@@ -1481,6 +1684,9 @@ class PublisherPdfGui(tk.Tk):
 
         return True
 
+    def _log_skipped_folder(self, exc: OSError) -> None:
+        self.log_line(f"Skipped unreadable folder: {exc.filename} ({exc.strerror or exc})")
+
     def add_files(self) -> None:
         if self.is_conversion_running():
             messagebox.showinfo(
@@ -1519,7 +1725,11 @@ class PublisherPdfGui(tk.Tk):
         added = 0
 
         try:
-            for path in iter_pub_files(source_folder, self.include_subfolders.get()):
+            for path in iter_pub_files(
+                source_folder,
+                self.include_subfolders.get(),
+                on_error=self._log_skipped_folder,
+            ):
                 if self.add_path(path, source_root=source_folder):
                     added += 1
         except Exception as exc:
@@ -1667,7 +1877,11 @@ class PublisherPdfGui(tk.Tk):
         added = 0
 
         try:
-            for path in iter_pub_files(source_folder, self.include_subfolders.get()):
+            for path in iter_pub_files(
+                source_folder,
+                self.include_subfolders.get(),
+                on_error=self._log_skipped_folder,
+            ):
                 if self.add_path(path, source_root=source_folder):
                     added += 1
         except Exception as exc:
@@ -1807,13 +2021,14 @@ class PublisherPdfGui(tk.Tk):
 
         self.cancel_event.clear()
         self.pause_event.clear()
+        self._run_outputs = []
         self.total_paused_time = 0.0
         self.pause_start = 0.0
         self.progress.configure(value=0, maximum=len(files_to_convert))
         self.progress_info.set("")
         self.start_time = time.time()
         self.start_btn.configure(state=tk.DISABLED)
-        self.pause_btn.configure(state=tk.NORMAL, text="Pause")
+        self.pause_btn.configure(state=tk.NORMAL, text=PAUSE_LABEL)
         self.stop_btn.configure(state=tk.NORMAL)
         self.retry_btn.configure(state=tk.DISABLED)
         self.status_text.set("Converting...")
@@ -1828,6 +2043,7 @@ class PublisherPdfGui(tk.Tk):
             self.pause_event,
         )
         self.worker.start()
+        self.after(1000, self._tick_progress_info)
 
     def retry_failed(self) -> None:
         if self.is_conversion_running():
@@ -1853,7 +2069,7 @@ class PublisherPdfGui(tk.Tk):
     def stop_conversion(self) -> None:
         self.cancel_event.set()
         self.pause_event.clear()  # Ensure the worker is unblocked if paused
-        self.status_text.set("Will stop after the current file finishes.")
+        self.status_text.set("Stopping...")
         self.stop_btn.configure(state=tk.DISABLED)
         self.pause_btn.configure(state=tk.DISABLED)
 
@@ -1861,13 +2077,13 @@ class PublisherPdfGui(tk.Tk):
         if self.pause_event.is_set():
             self.pause_event.clear()
             self.total_paused_time += time.time() - self.pause_start
-            self.pause_btn.configure(text="Pause")
+            self.pause_btn.configure(text=PAUSE_LABEL)
             self.status_text.set("Converting...")
             self.log_line("--- Conversion resumed ---")
         else:
             self.pause_event.set()
             self.pause_start = time.time()
-            self.pause_btn.configure(text="Resume")
+            self.pause_btn.configure(text=RESUME_LABEL)
             self.status_text.set("Paused. Click Resume to continue.")
             self.log_line("--- Conversion paused ---")
 
@@ -1884,6 +2100,8 @@ class PublisherPdfGui(tk.Tk):
             self.tree.item(key, values=values)
 
     def _drain_ui_queue(self) -> None:
+        close_now = False
+
         try:
             while True:
                 message = self.ui_queue.get_nowait()
@@ -1895,42 +2113,34 @@ class PublisherPdfGui(tk.Tk):
                     self.progress_info.set("0%")
 
                 elif kind == "progress":
-                    current = message[1]
-                    total = float(self.progress.cget("maximum") or 0)
-                    self.progress.configure(value=current)
-
-                    if total > 0:
-                        percent = int((current / total) * 100)
-                        
-                        current_time = time.time()
-                        active_pause = (current_time - self.pause_start) if self.pause_event.is_set() else 0.0
-                        elapsed = current_time - self.start_time - self.total_paused_time - active_pause
-                        elapsed = max(0.0, elapsed)
-                        
-                        if current > 0 and current < total:
-                            est_total = elapsed / (current / total)
-                            remaining = est_total - elapsed
-                            time_str = f"{format_time(elapsed)} (ETA: {format_time(remaining)})"
-                        else:
-                            time_str = f"{format_time(elapsed)}"
-                            
-                        self.progress_info.set(f"{percent}%  |  {time_str}")
+                    self.progress.configure(value=message[1])
+                    self._update_progress_info()
 
                 elif kind == "file_status":
                     self._set_file_status(message[1], message[2])
+
+                elif kind == "output":
+                    self._run_outputs.append(Path(message[1]))
 
                 elif kind == "log":
                     self.log_line(message[1])
 
                 elif kind == "debug":
-                    # Tracebacks are only shown if Python is run in debug mode.
+                    # Tracebacks always go to the log file for bug reports,
+                    # but only clutter the panel if Python is in debug mode.
                     if sys.flags.debug:
                         self.log_line(message[1])
+                    else:
+                        self.log_to_file(message[1])
 
                 elif kind == "fatal":
                     self.log_line("FATAL: " + message[1])
                     messagebox.showerror("Conversion error", message[1])
                     self._finish_ui()
+
+                    if self._close_when_stopped:
+                        close_now = True
+                        break
 
                 elif kind == "done":
                     succeeded, failed, cancelled = message[1], message[2], message[3]
@@ -1953,33 +2163,76 @@ class PublisherPdfGui(tk.Tk):
                         if succeeded > 0 and self.open_output_folder_var.get():
                             self._open_output_folder()
 
+                    if cancelled:
+                        self._reset_queued_statuses()
+
+                    self._update_progress_info()
                     self._finish_ui()
                     self.retry_btn.configure(state=tk.NORMAL if failed > 0 else tk.DISABLED)
+
+                    if self._close_when_stopped:
+                        close_now = True
+                        break
 
         except queue.Empty:
             pass
 
         finally:
-            self.after(100, self._drain_ui_queue)
+            if close_now:
+                self._save_settings()
+                self.destroy()
+            else:
+                self.after(100, self._drain_ui_queue)
+
+    def _update_progress_info(self) -> None:
+        total = float(self.progress.cget("maximum") or 0)
+
+        if total <= 0:
+            return
+
+        current = float(self.progress.cget("value") or 0)
+        percent = int((current / total) * 100)
+
+        current_time = time.time()
+        active_pause = (current_time - self.pause_start) if self.pause_event.is_set() else 0.0
+        elapsed = current_time - self.start_time - self.total_paused_time - active_pause
+        elapsed = max(0.0, elapsed)
+
+        if 0 < current < total:
+            est_total = elapsed / (current / total)
+            remaining = est_total - elapsed
+            time_str = f"{format_time(elapsed)} (ETA: {format_time(remaining)})"
+        else:
+            time_str = f"{format_time(elapsed)}"
+
+        self.progress_info.set(f"{percent}%  |  {time_str}")
+
+    def _tick_progress_info(self) -> None:
+        """Keep the elapsed time moving while a slow file is converting."""
+        if not self.is_conversion_running():
+            return
+
+        self._update_progress_info()
+        self.after(1000, self._tick_progress_info)
+
+    def _reset_queued_statuses(self) -> None:
+        """Files a stopped run never reached go back to Ready."""
+        for key in self.tree.get_children():
+            if self.tree.set(key, "status") == "Queued":
+                self.tree.set(key, "status", "Ready")
 
     def _finish_ui(self) -> None:
         self.start_btn.configure(state=tk.NORMAL)
-        self.pause_btn.configure(state=tk.DISABLED, text="Pause")
+        self.pause_btn.configure(state=tk.DISABLED, text=PAUSE_LABEL)
         self.stop_btn.configure(state=tk.DISABLED)
         self.worker = None
 
     def _open_output_folder(self) -> None:
         try:
-            if self.output_mode.get() == "chosen_folder":
-                folder = self.output_folder.get().strip()
-            else:
-                if self.files:
-                    folder = str(self.files[0].parent)
-                else:
-                    return
+            folder = output_folder_to_open(self._run_outputs)
 
-            if folder and os.path.exists(folder):
-                os.startfile(folder)
+            if folder is not None and folder.exists():
+                os.startfile(str(folder))
         except Exception as exc:
             self.log_line(f"Could not open output folder: {exc}")
 

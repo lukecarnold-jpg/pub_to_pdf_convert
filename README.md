@@ -11,20 +11,20 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Save PDFs beside each `.pub` file or in a chosen output folder.
 - Preserve subfolder structure for bulk folder conversion.
 - Sort the file list by clicking on the column headers.
-- Overwrite existing PDFs or automatically create unique filenames.
+- Overwrite existing PDFs or automatically create unique filenames. Each PDF is written to a temporary file first and only moved into place once it's complete, so a failed conversion never destroys an existing PDF or leaves a half-written one behind.
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
 - Per-file conversion timeout: if a file gets stuck (e.g. Publisher is blocked on a dialog), it is automatically force-closed and marked failed so the rest of the batch keeps going instead of freezing.
 - Track conversion progress with a detailed progress bar, percentage, elapsed time, and ETA.
-- Pause and resume batch conversions at any time.
+- Pause and resume batch conversions at any time. **Stop** abandons the current file immediately instead of waiting for it to finish, and closing the window mid-batch offers to stop and close.
 - Optionally open the output folder automatically when the conversion finishes.
 - Helpful tooltips on UI options for better usability.
 - Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons, improved typography, and runtime theme switching.
 - Manage the queue easily with **Remove selected** and **Clear list** options.
 - **Retry failed** re-runs conversion only for files that failed or timed out in the last batch.
 - Remembers your last-used settings (output folder, quality intent, print style, timeout, etc.) between launches.
-- Keeps a persistent log file across sessions, in addition to the in-app log panel.
+- Keeps a persistent log file across sessions, in addition to the in-app log panel. Error tracebacks are always written to the log file to help with bug reports.
 - Can be built as a standalone, portable Windows app (no Python installation required).
 
 ## Requirements
