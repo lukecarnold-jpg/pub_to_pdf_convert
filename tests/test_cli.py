@@ -54,10 +54,11 @@ class CollectFilesTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def setUp(self):
-        self._originals = (converter.DispatchEx, converter.pythoncom, cli.is_windows)
+        self._originals = (converter.DispatchEx, converter.pythoncom, converter.publisher_installed)
         converter.DispatchEx = FakePublisherFactory()
         converter.pythoncom = FakePythonCom
-        cli.is_windows = lambda: True
+        # Let the default --engine auto pick the (fake) Publisher.
+        converter.publisher_installed = lambda: True
 
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
@@ -66,7 +67,7 @@ class RunTests(unittest.TestCase):
             (self.root / name).write_text("x", encoding="utf-8")
 
     def tearDown(self):
-        converter.DispatchEx, converter.pythoncom, cli.is_windows = self._originals
+        converter.DispatchEx, converter.pythoncom, converter.publisher_installed = self._originals
         self._tmp.cleanup()
 
     def run_cli(self, *argv):

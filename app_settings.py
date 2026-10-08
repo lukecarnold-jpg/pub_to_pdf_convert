@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from converter import (
+    ENGINE_CHOICES,
     INTENT_CHOICES,
     MAX_TIMEOUT_SECONDS,
     OUTPUT_MODES,
@@ -52,6 +53,7 @@ SETTINGS_VALIDATORS = {
     "preserve_subfolders": _is_bool,
     "timeout_seconds": _is_timeout,
     "reuse_publisher": _is_bool,
+    "engine_label": _is_one_of(ENGINE_CHOICES),
     "bulk_source_folder": _is_str,
     "bulk_output_folder": _is_str,
 }

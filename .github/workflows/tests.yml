@@ -28,3 +28,25 @@ jobs:
       # only installs on Windows).
       - name: Run tests
         run: python -m unittest discover -s tests -v
+
+  # Exercises the LibreOffice engine against a real LibreOffice, which
+  # (unlike Publisher) can be installed on a hosted runner.
+  libreoffice:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install LibreOffice Draw
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreoffice-draw
+
+      - name: Run LibreOffice integration tests
+        env:
+          REQUIRE_LIBREOFFICE: "1"
+        run: python -m unittest discover -s tests -p "test_libreoffice_integration.py" -v

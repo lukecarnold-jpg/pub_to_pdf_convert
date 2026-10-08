@@ -14,12 +14,15 @@ import csv
 import gc
 import os
 import queue
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -109,6 +112,9 @@ class ConversionSettings:
     # Keep one Publisher running across files (faster) instead of starting
     # a fresh instance per file (most isolated).
     reuse_publisher: bool = False
+    # "publisher", "libreoffice", or "auto" (Publisher if installed, else
+    # LibreOffice). The worker resolves "auto" before converting.
+    engine: str = "publisher"
 
 
 # Final per-file outcomes, as reported in "result" events and reports.
@@ -732,6 +738,223 @@ class PublisherSession:
             thread.join(30)
 
 
+# ---------------------------------------------------------------------------
+# Conversion engines.
+#
+# Microsoft Publisher gives the most faithful output but must be installed
+# (and is no longer sold or supported). LibreOffice can also read .pub files
+# through its libmspub importer: less faithful for complex layouts, but free,
+# and it works on machines (and operating systems) without Publisher.
+# ---------------------------------------------------------------------------
+
+ENGINE_AUTO = "auto"
+ENGINE_PUBLISHER = "publisher"
+ENGINE_LIBREOFFICE = "libreoffice"
+ENGINES = (ENGINE_AUTO, ENGINE_PUBLISHER, ENGINE_LIBREOFFICE)
+
+ENGINE_CHOICES = {
+    "Automatic (Publisher if installed, else LibreOffice)": ENGINE_AUTO,
+    "Microsoft Publisher": ENGINE_PUBLISHER,
+    "LibreOffice (no Publisher needed)": ENGINE_LIBREOFFICE,
+}
+
+# Publisher-only settings that the LibreOffice engine doesn't use.
+LIBREOFFICE_IGNORED_OPTIONS = "quality intent, print style and the document properties setting"
+
+
+def publisher_installed() -> bool:
+    """True if Publisher's COM server is registered (so DispatchEx can start it)."""
+    if not is_windows() or DispatchEx is None or pywintypes is None:
+        return False
+
+    try:
+        # Resolves the ProgID the same way COM itself will, including
+        # Click-to-Run Office installs.
+        pywintypes.IID("Publisher.Application")
+        return True
+    except Exception:
+        return False
+
+
+def find_soffice() -> Path | None:
+    """
+    Locate LibreOffice's soffice executable. The PUB2PDF_SOFFICE environment
+    variable overrides the search, for non-standard installs.
+    """
+    override = os.environ.get("PUB2PDF_SOFFICE")
+    if override:
+        path = Path(override)
+        return path if path.is_file() else None
+
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+
+    candidates: list[Path] = []
+
+    if is_windows():
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            if base:
+                candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
+    elif sys.platform == "darwin":
+        candidates.append(Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"))
+
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def resolve_engine(requested: str) -> str:
+    """
+    Turn the requested engine (possibly "auto") into the one to use, or
+    raise RuntimeError explaining why neither is usable.
+    """
+    if requested == ENGINE_PUBLISHER:
+        # pywin32 only installs on Windows, so this covers both cases.
+        if pythoncom is None:
+            if not is_windows():
+                raise RuntimeError("Microsoft Publisher conversion requires Windows.")
+            raise RuntimeError("pywin32 is not installed. Run: py -m pip install pywin32")
+        return ENGINE_PUBLISHER
+
+    if requested == ENGINE_LIBREOFFICE:
+        if find_soffice() is None:
+            raise RuntimeError(
+                "LibreOffice was not found. Install it from libreoffice.org, or set "
+                "the PUB2PDF_SOFFICE environment variable to the path of soffice."
+            )
+        return ENGINE_LIBREOFFICE
+
+    if requested != ENGINE_AUTO:
+        raise ValueError(f"Unknown conversion engine: {requested!r}")
+
+    if publisher_installed():
+        return ENGINE_PUBLISHER
+
+    if find_soffice() is not None:
+        return ENGINE_LIBREOFFICE
+
+    raise RuntimeError(
+        "Neither Microsoft Publisher nor LibreOffice was found. Install one of "
+        "them to convert files (LibreOffice is free from libreoffice.org)."
+    )
+
+
+def _libreoffice_profile_uri() -> str:
+    """
+    A dedicated LibreOffice profile. Without one, a headless conversion
+    hands its work to any LibreOffice window the user already has open and
+    exits without converting anything.
+    """
+    profile = Path(tempfile.gettempdir()) / "pub_to_pdf_convert_libreoffice_profile"
+    return profile.as_uri()
+
+
+def _libreoffice_export_filter(settings: ConversionSettings) -> str:
+    # .pub files open in LibreOffice Draw, so use Draw's PDF exporter.
+    if settings.use_pdfa:
+        # PDF/A-1b, matching Publisher's UseISO19005_1 option.
+        return 'pdf:draw_pdf_Export:{"SelectPdfVersion":{"type":"long","value":"1"}}'
+    return "pdf:draw_pdf_Export"
+
+
+def _soffice_command(soffice: Path) -> list[str]:
+    return [str(soffice)]
+
+
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    if is_windows():
+        _force_kill_process(process.pid)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except Exception:
+            process.kill()
+
+    try:
+        process.wait(5)
+    except Exception:
+        pass
+
+
+def convert_with_libreoffice(
+    source_pub: Path,
+    target_pdf: Path,
+    settings: ConversionSettings,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """
+    Convert one .pub file with LibreOffice in headless mode, honoring the
+    same timeout and Stop behavior as the Publisher engine.
+    """
+    soffice = find_soffice()
+    if soffice is None:
+        raise RuntimeError("LibreOffice was not found.")
+
+    timeout = settings.timeout_seconds
+    deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
+
+    def export(partial: Path) -> None:
+        with tempfile.TemporaryDirectory(prefix="pub2pdf_", ignore_cleanup_errors=True) as tmp:
+            out_dir = Path(tmp)
+            console_log = out_dir / "soffice_output.txt"
+
+            command = _soffice_command(soffice) + [
+                f"-env:UserInstallation={_libreoffice_profile_uri()}",
+                "--headless",
+                "--invisible",
+                "--norestore",
+                "--nolockcheck",
+                "--convert-to",
+                _libreoffice_export_filter(settings),
+                "--outdir",
+                str(out_dir),
+                str(source_pub),
+            ]
+
+            with open(console_log, "wb") as log_handle:
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    # Own process group, so a stuck conversion can be killed
+                    # along with any helper processes it started.
+                    start_new_session=not is_windows(),
+                )
+
+                while True:
+                    try:
+                        process.wait(0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+
+                    if cancel_event is not None and cancel_event.is_set():
+                        _kill_process_tree(process)
+                        raise CancelledError()
+
+                    if deadline is not None and time.monotonic() >= deadline:
+                        _kill_process_tree(process)
+                        raise TimeoutError(
+                            f"Conversion did not finish within {timeout:.0f}s and appeared "
+                            "to be stuck. LibreOffice was force-closed."
+                        )
+
+            produced = out_dir / f"{source_pub.stem}.pdf"
+
+            if not produced.exists():
+                output = console_log.read_text(encoding="utf-8", errors="replace").strip()
+                detail = f" LibreOffice said: {output[-500:]}" if output else ""
+                raise RuntimeError(
+                    f"LibreOffice could not convert this file (exit code {process.returncode}).{detail}"
+                )
+
+            shutil.move(str(produced), str(partial))
+
+    write_pdf_atomically(target_pdf, export)
+
+
 def convert_one_file_with_timeout(
     source_pub: Path,
     target_pdf: Path,
@@ -758,6 +981,10 @@ def convert_one_file_with_timeout(
 
     A timeout of 0 disables the time limit, but Stop still works.
     """
+    if settings.engine == ENGINE_LIBREOFFICE:
+        convert_with_libreoffice(source_pub, target_pdf, settings, cancel_event)
+        return
+
     timeout = settings.timeout_seconds
     deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
 
@@ -877,16 +1104,26 @@ class ConversionWorker(threading.Thread):
         self.ui_queue.put((kind, *payload))
 
     def run(self) -> None:
-        if pythoncom is None:
-            self.emit("fatal", "pywin32 is not installed. Run: py -m pip install pywin32")
+        try:
+            engine = resolve_engine(self.settings.engine)
+        except Exception as exc:
+            self.emit("fatal", str(exc))
             return
 
-        pythoncom.CoInitialize()
+        uses_publisher = engine == ENGINE_PUBLISHER
+        self.settings = replace(self.settings, engine=engine)
+
+        if uses_publisher:
+            pythoncom.CoInitialize()
+            self.emit("log", "Converting with Microsoft Publisher.")
+        else:
+            self.emit("log", f"Converting with LibreOffice ({find_soffice()}).")
+            self.emit("log", f"Note: LibreOffice ignores {LIBREOFFICE_IGNORED_OPTIONS}.")
 
         succeeded = 0
         failed = 0
         used_output_keys: set[str] = set()
-        session = PublisherSession() if self.settings.reuse_publisher else None
+        session = PublisherSession() if uses_publisher and self.settings.reuse_publisher else None
 
         try:
             self.emit("progress_setup", len(self.files))
@@ -960,7 +1197,8 @@ class ConversionWorker(threading.Thread):
             if session is not None:
                 session.close()
 
-            pythoncom.CoUninitialize()
+            if uses_publisher:
+                pythoncom.CoUninitialize()
 
     def _report(self, source_pub: Path, status: str, target_pdf: Path | None, error: str = "") -> None:
         self.emit("file_status", str(source_pub), status)

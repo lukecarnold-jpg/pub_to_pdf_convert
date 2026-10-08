@@ -2,7 +2,18 @@
 
 [![Tests](https://github.com/lukecarnold-jpg/pub_to_pdf_convert/actions/workflows/tests.yml/badge.svg)](https://github.com/lukecarnold-jpg/pub_to_pdf_convert/actions/workflows/tests.yml)
 
-A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf` files using Publisher COM automation.
+A desktop and command-line tool that converts Microsoft Publisher `.pub` files into `.pdf` files — one at a time or whole archives at once.
+
+Microsoft is retiring Publisher (support ends October 2026, and it's being removed from Microsoft 365), so `.pub` files are becoming hard to open. This tool converts them to PDF while you still can: with Microsoft Publisher itself for the most faithful results, or with free LibreOffice on machines that no longer have Publisher.
+
+### Conversion engines
+
+| Engine | Needs | Fidelity | Notes |
+|---|---|---|---|
+| **Microsoft Publisher** | Windows + Publisher | Exact — Publisher's own PDF export | Supports every option. |
+| **LibreOffice** | [LibreOffice](https://www.libreoffice.org/) (free; Windows, macOS, Linux) | Good for most documents; complex layouts may differ | Ignores quality intent, print style and the document-properties setting. |
+
+The default, **Automatic**, uses Publisher when it's installed and LibreOffice otherwise. If LibreOffice is installed somewhere unusual, set the `PUB2PDF_SOFFICE` environment variable to the path of its `soffice` program.
 
 ## Features
 
@@ -36,11 +47,11 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 
 **To run the portable app:**
 - Windows
-- Microsoft Publisher installed
+- Microsoft Publisher **or** LibreOffice installed
 
 **To run from source or build the executable:**
 - Python 3.11+ (tested with Python 3.14)
-- `pywin32` package
+- `pywin32` package (Windows, for the Publisher engine; from source, the LibreOffice engine also runs on macOS and Linux)
 - `ttkbootstrap>=1.6.1` (for modern Windows 11 UI theme)
 - `sv-ttk` package (optional fallback theme)
 - `tkinterdnd2` (optional, for drag and drop)
@@ -69,7 +80,7 @@ python main.py
    - Beside each `.pub` file
    - In a single output folder
 4. Optionally load a bulk source folder and output folder for batch conversion.
-5. Select desired output options (quality, print style, PDF/A, etc.).
+5. Select desired output options (converter, quality, print style, PDF/A, etc.).
 6. Check **Open folder when finished** if you want to automatically view the results.
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
 8. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
@@ -86,6 +97,7 @@ pub_to_pdf_convert.exe convert C:\Archive\Publisher -r -o C:\Archive\PDF --reuse
 
 - Inputs can be any mix of `.pub` files and folders. `-r` includes subfolders.
 - With `-o`/`--output`, PDFs go to that folder, recreating the input folders' subfolder structure (`--flat` puts them all at the top level). Without it, each PDF is saved beside its `.pub`.
+- `--engine {auto,publisher,libreoffice}` picks the converter (default `auto`).
 - Other options mirror the app: `--overwrite`, `--intent {printing,commercial,standard,minimum}`, `--print-style` (e.g. `booklet-side-fold`), `--pdfa`, `--no-document-properties`, `--timeout SECONDS`, `--reuse-publisher`, `--show-publisher`, `-q`/`--quiet`. Run `convert --help` for the full list.
 - `--report FILE.csv` writes each file's status, PDF path and error.
 - Exit code: `0` all converted, `1` some failed, `2` usage error (e.g. no `.pub` files found), `130` stopped with Ctrl+C.
@@ -143,7 +155,7 @@ build_exe.bat C:\Dev
 ### Notes for the EXE
 
 - The exe must be run on Windows.
-- Microsoft Publisher must be installed on the target machine.
+- Microsoft Publisher or LibreOffice must be installed on the target machine.
 - The target machine does not need Python installed; the bundled executable includes the built-in Python environment.
 - The build should be performed on the same platform/architecture as the target machine.
 - **Note:** During the build process, PyInstaller creates a `warn-pub_to_pdf_convert.txt` file listing missing modules. This is normal behavior due to conditional cross-platform imports in Python's standard libraries and can be safely ignored.
@@ -163,7 +175,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 
 ## Notes
 
-- The app uses late-bound COM automation through `pywin32`, so Publisher must be installed and accessible on the system.
+- The Publisher engine uses late-bound COM automation through `pywin32`. The LibreOffice engine runs `soffice --headless --convert-to pdf` with its own dedicated LibreOffice profile, so it works even while you have LibreOffice open.
 - Bulk mode can preserve the original folder hierarchy inside the chosen output folder.
 - If overwriting is disabled, duplicate output filenames are made unique automatically.
 - Settings and the persistent log file are stored per-user under `%LOCALAPPDATA%\pub_to_pdf_convert\` (`settings.json` and `log.txt`, rotated to `log.txt.old` once it exceeds 2 MB).

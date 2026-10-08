@@ -18,6 +18,8 @@ import threading
 from pathlib import Path
 
 from converter import (
+    ENGINE_AUTO,
+    ENGINES,
     PB_INTENT_COMMERCIAL,
     PB_INTENT_MINIMUM,
     PB_INTENT_PRINTING,
@@ -29,6 +31,7 @@ from converter import (
     MAX_TIMEOUT_SECONDS,
     is_windows,
     iter_pub_files,
+    resolve_engine,
     normalize_key,
     write_report,
 )
@@ -108,6 +111,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=300,
         metavar="SECONDS",
         help="give up on a file after this many seconds; 0 disables (default: 300)",
+    )
+    parser.add_argument(
+        "--engine",
+        choices=ENGINES,
+        default=ENGINE_AUTO,
+        help="converter to use: Microsoft Publisher (best fidelity), LibreOffice "
+        "(free, no Publisher needed; ignores --intent, --print-style and "
+        "--no-document-properties), or auto: Publisher if installed, otherwise "
+        "LibreOffice (default: auto)",
     )
     parser.add_argument(
         "--reuse-publisher",
@@ -200,8 +212,10 @@ def run(argv: list[str]) -> int:
     def warn(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
 
-    if not is_windows():
-        warn("This tool uses Microsoft Publisher and must run on Windows.")
+    try:
+        engine = resolve_engine(args.engine)
+    except RuntimeError as exc:
+        warn(str(exc))
         return 2
 
     if not 0 <= args.timeout <= MAX_TIMEOUT_SECONDS:
@@ -237,6 +251,7 @@ def run(argv: list[str]) -> int:
         preserve_subfolders=not args.flat,
         timeout_seconds=args.timeout,
         reuse_publisher=args.reuse_publisher,
+        engine=engine,
     )
 
     say(f"Publisher to PDF Converter v{APP_VERSION}: converting {len(files)} file(s)")

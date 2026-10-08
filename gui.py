@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -18,10 +19,11 @@ from tkinter import filedialog, messagebox, ttk
 
 from app_settings import SETTINGS_VALIDATORS, app_data_dir, sanitize_settings
 from converter import (
+    ENGINE_CHOICES,
+    LIBREOFFICE_IGNORED_OPTIONS,
     STATUS_DONE,
     STATUS_FAILED,
     STATUS_TIMED_OUT,
-    DispatchEx,
     INTENT_CHOICES,
     MAX_TIMEOUT_SECONDS,
     PRINT_STYLE_CHOICES,
@@ -33,6 +35,7 @@ from converter import (
     iter_pub_files,
     normalize_key,
     output_folder_to_open,
+    resolve_engine,
     write_report,
 )
 from version import APP_VERSION
@@ -145,6 +148,16 @@ def theme_colors(widget: tk.Misc) -> ThemeColors:
         field_background=lookup("TEntry", "fieldbackground", background),
         field_foreground=lookup("TEntry", "foreground", foreground),
     )
+
+
+def open_in_system_viewer(path: Path) -> None:
+    """Open a file or folder with the system's default application."""
+    if is_windows():
+        os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
 
 
 def resource_path(relative_path: str) -> Path:
@@ -264,6 +277,7 @@ class PublisherPdfGui(tk.Tk):
         self.reuse_publisher = tk.BooleanVar(value=False)
 
         self.intent_label = tk.StringVar(value="Printing - like desktop/copy-shop print")
+        self.engine_label = tk.StringVar(value=next(iter(ENGINE_CHOICES)))
         self.print_style_label = tk.StringVar(value="One page per sheet")
 
         self.bulk_source_folder = tk.StringVar(value="")
@@ -586,6 +600,26 @@ class PublisherPdfGui(tk.Tk):
             "(e.g. Publisher is stuck on a dialog), it is force-closed and "
             "marked failed so the rest of the batch can continue. Set to 0 "
             "to disable the timeout.",
+        )
+
+        engine_row = ttk.Frame(options)
+        engine_row.pack(fill=tk.X, pady=(10, 0))
+
+        ttk.Label(engine_row, text="Converter:").pack(side=tk.LEFT)
+
+        self.engine_combo = ttk.Combobox(
+            engine_row,
+            textvariable=self.engine_label,
+            values=list(ENGINE_CHOICES.keys()),
+            state="readonly",
+            width=48,
+        )
+        self.engine_combo.pack(side=tk.LEFT, padx=(6, 0))
+        ToolTip(
+            self.engine_combo,
+            "Microsoft Publisher gives the most faithful PDFs. LibreOffice is free "
+            "and works without Publisher, but complex layouts may not match "
+            f"exactly, and it ignores {LIBREOFFICE_IGNORED_OPTIONS}.",
         )
 
         checks = ttk.Frame(options)
@@ -1283,6 +1317,7 @@ class PublisherPdfGui(tk.Tk):
             preserve_subfolders=self.preserve_subfolders.get(),
             timeout_seconds=timeout_seconds,
             reuse_publisher=self.reuse_publisher.get(),
+            engine=ENGINE_CHOICES[self.engine_label.get()],
         )
 
     # -----------------------------------------------------------------------
@@ -1293,18 +1328,12 @@ class PublisherPdfGui(tk.Tk):
         if self.worker and self.worker.is_alive():
             return
 
-        if not is_windows():
-            messagebox.showerror(
-                "Windows required",
-                "This app uses Microsoft Publisher COM automation and must run on Windows.",
-            )
-            return
-
-        if DispatchEx is None:
-            messagebox.showerror(
-                "pywin32 required",
-                "Install pywin32 first:\n\npy -m pip install pywin32",
-            )
+        # Check up front that the chosen converter is available, so the user
+        # gets a clear message instead of a batch of failures.
+        try:
+            resolve_engine(ENGINE_CHOICES[self.engine_label.get()])
+        except RuntimeError as exc:
+            messagebox.showerror("Can't convert", str(exc))
             return
 
         files_to_convert = list(files) if files is not None else list(self.files)
@@ -1424,7 +1453,7 @@ class PublisherPdfGui(tk.Tk):
 
         try:
             if pdf.exists():
-                os.startfile(str(pdf))
+                open_in_system_viewer(pdf)
             else:
                 self.status_text.set(f"PDF no longer exists: {pdf.name}")
         except Exception as exc:
@@ -1604,7 +1633,7 @@ class PublisherPdfGui(tk.Tk):
             folder = output_folder_to_open(self._run_outputs)
 
             if folder is not None and folder.exists():
-                os.startfile(str(folder))
+                open_in_system_viewer(folder)
         except Exception as exc:
             self.log_line(f"Could not open output folder: {exc}")
 
