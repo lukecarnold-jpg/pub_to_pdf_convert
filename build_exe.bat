@@ -39,16 +39,12 @@ if errorlevel 1 (
 )
 
 echo.
-set "ICON_ARGS="
-if exist "icon.ico" (
-    set "ICON_ARGS=--icon icon.ico --add-data icon.ico;."
-)
-
 echo Building portable single-file EXE...
 if not exist "%DIST_DIR%" (
     mkdir "%DIST_DIR%"
 )
-python -m PyInstaller --noconfirm --clean --windowed --onefile --name pub_to_pdf_convert --distpath "%DIST_DIR%" %ICON_ARGS% --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client --hidden-import win32com.client.dynamic --collect-submodules win32com --collect-data sv_ttk --collect-data ttkbootstrap main.py
+REM All build options live in pub_to_pdf_convert.spec.
+python -m PyInstaller --noconfirm --clean --distpath "%DIST_DIR%" pub_to_pdf_convert.spec
 
 if errorlevel 1 (
     echo.

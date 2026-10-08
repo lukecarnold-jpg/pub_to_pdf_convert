@@ -22,17 +22,31 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # main.py imports tkinter at module scope. actions/setup-python builds
-      # normally include it, but installing python3-tk on Linux is a cheap
-      # safety net in case a given runner image doesn't.
-      - name: Install Tk (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-tk
-
-      # The suite covers pure conversion/worker logic with stand-ins for
-      # pywin32, so it deliberately does not depend on requirements.txt
-      # (pywin32 there only installs on Windows).
+      # The suite covers converter.py and app_settings.py, which import
+      # neither tkinter nor (when absent) pywin32, using stand-ins for COM.
+      # It deliberately does not depend on requirements.txt (pywin32 there
+      # only installs on Windows).
       - name: Run tests
         run: python -m unittest discover -s tests -v
+
+  # Exercises the LibreOffice engine against a real LibreOffice, which
+  # (unlike Publisher) can be installed on a hosted runner.
+  libreoffice:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install LibreOffice Draw
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreoffice-draw
+
+      - name: Run LibreOffice integration tests
+        env:
+          REQUIRE_LIBREOFFICE: "1"
+        run: python -m unittest discover -s tests -p "test_libreoffice_integration.py" -v
