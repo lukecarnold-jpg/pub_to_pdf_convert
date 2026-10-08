@@ -23,6 +23,11 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - Modern Windows 11 Fluent Design theme support via `ttkbootstrap` (with graceful fallback to `sv-ttk`). Includes Unicode icon buttons, improved typography, and runtime theme switching.
 - Manage the queue easily with **Remove selected** and **Clear list** options.
 - **Retry failed** re-runs conversion only for files that failed or timed out in the last batch.
+- **Reuse Publisher between files** keeps one Publisher running for the whole batch instead of starting it per file — much faster for large batches. Publisher is restarted automatically after any failure and every 25 files.
+- Drag and drop `.pub` files or folders onto the file list, or onto the EXE itself.
+- The **PDF** column shows where each file was saved (or why it failed); double-click a converted file to open its PDF.
+- **Save report** exports a CSV of every file's status, PDF path and error.
+- A [command-line mode](#command-line) for scripts, scheduled tasks and large archive runs.
 - Remembers your last-used settings (output folder, quality intent, print style, timeout, etc.) between launches.
 - Keeps a persistent log file across sessions, in addition to the in-app log panel. Error tracebacks are always written to the log file to help with bug reports.
 - Can be built as a standalone, portable Windows app (no Python installation required).
@@ -38,13 +43,14 @@ A Windows desktop tool that converts Microsoft Publisher `.pub` files into `.pdf
 - `pywin32` package
 - `ttkbootstrap>=1.6.1` (for modern Windows 11 UI theme)
 - `sv-ttk` package (optional fallback theme)
+- `tkinterdnd2` (optional, for drag and drop)
 - `tkinter` (included with standard Python installs on Windows)
 
 ## Installation
 
 ```powershell
 cd path\to\pub_to_pdf_convert
-python -m pip install pywin32 ttkbootstrap sv-ttk
+python -m pip install pywin32 ttkbootstrap sv-ttk tkinterdnd2
 ```
 
 ## Usage
@@ -67,6 +73,24 @@ python main.py
 6. Check **Open folder when finished** if you want to automatically view the results.
 7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
 8. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
+
+### Command line
+
+The same converter runs without the window, using the `convert` command:
+
+```powershell
+pub_to_pdf_convert.exe convert C:\Archive\Publisher -r -o C:\Archive\PDF --reuse-publisher --report C:\Archive\report.csv
+```
+
+(From source, use `python main.py convert ...`.)
+
+- Inputs can be any mix of `.pub` files and folders. `-r` includes subfolders.
+- With `-o`/`--output`, PDFs go to that folder, recreating the input folders' subfolder structure (`--flat` puts them all at the top level). Without it, each PDF is saved beside its `.pub`.
+- Other options mirror the app: `--overwrite`, `--intent {printing,commercial,standard,minimum}`, `--print-style` (e.g. `booklet-side-fold`), `--pdfa`, `--no-document-properties`, `--timeout SECONDS`, `--reuse-publisher`, `--show-publisher`, `-q`/`--quiet`. Run `convert --help` for the full list.
+- `--report FILE.csv` writes each file's status, PDF path and error.
+- Exit code: `0` all converted, `1` some failed, `2` usage error (e.g. no `.pub` files found), `130` stopped with Ctrl+C.
+
+The EXE is a windowed app, so an interactive Command Prompt or PowerShell returns to the prompt immediately while output keeps printing. Batch files and Task Scheduler wait for it to finish. To wait interactively and get the exit code, use `start /wait pub_to_pdf_convert.exe convert ...` (Command Prompt) or `Start-Process -Wait` (PowerShell).
 
 ### Theme troubleshooting
 
@@ -149,6 +173,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 - `main.py` — entry point.
 - `converter.py` — conversion logic: Publisher COM automation, output paths, safe export, timeout/cancel handling, and the batch worker. No GUI dependencies.
 - `gui.py` — the Tkinter desktop interface.
+- `cli.py` — the `convert` command-line interface.
 - `app_settings.py` — per-user app data location and validation of remembered settings.
 - `version.py` — the app version (set from the tag on release builds).
 - `pub_to_pdf_convert.spec` — PyInstaller build configuration.

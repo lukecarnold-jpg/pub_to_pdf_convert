@@ -18,6 +18,9 @@ from tkinter import filedialog, messagebox, ttk
 
 from app_settings import SETTINGS_VALIDATORS, app_data_dir, sanitize_settings
 from converter import (
+    STATUS_DONE,
+    STATUS_FAILED,
+    STATUS_TIMED_OUT,
     DispatchEx,
     INTENT_CHOICES,
     MAX_TIMEOUT_SECONDS,
@@ -30,6 +33,7 @@ from converter import (
     iter_pub_files,
     normalize_key,
     output_folder_to_open,
+    write_report,
 )
 from version import APP_VERSION
 
@@ -46,6 +50,12 @@ try:
     sv_ttk = importlib.import_module("sv_ttk")
 except ImportError:
     sv_ttk = None
+
+# Optional drag and drop of files/folders onto the file list.
+try:
+    tkdnd = importlib.import_module("tkinterdnd2")
+except ImportError:
+    tkdnd = None
 
 
 def apply_sv_ttk_theme(theme: str) -> None:
@@ -238,6 +248,8 @@ class PublisherPdfGui(tk.Tk):
         self.worker: ConversionWorker | None = None
         self._close_when_stopped = False
         self._run_outputs: list[Path] = []
+        # Latest result per file key: {"source", "status", "output", "error"}.
+        self._results: dict[str, dict[str, str]] = {}
 
         self.output_mode = tk.StringVar(value="same_folder")
         self.output_folder = tk.StringVar(value="")
@@ -249,6 +261,7 @@ class PublisherPdfGui(tk.Tk):
         self.show_publisher_window = tk.BooleanVar(value=False)
         self.open_output_folder_var = tk.BooleanVar(value=False)
         self.timeout_seconds = tk.IntVar(value=300)
+        self.reuse_publisher = tk.BooleanVar(value=False)
 
         self.intent_label = tk.StringVar(value="Printing - like desktop/copy-shop print")
         self.print_style_label = tk.StringVar(value="One page per sheet")
@@ -439,7 +452,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.tree = ttk.Treeview(
             tree_frame,
-            columns=("file", "folder", "status"),
+            columns=("file", "folder", "status", "output"),
             show="headings",
             height=12,
         )
@@ -460,9 +473,24 @@ class PublisherPdfGui(tk.Tk):
             command=lambda c="status": self._sort_treeview(c, False),
         )
 
-        self.tree.column("file", width=300, anchor=tk.W)
-        self.tree.column("folder", width=620, anchor=tk.W)
-        self.tree.column("status", width=120, anchor=tk.CENTER)
+        self.tree.heading(
+            "output",
+            text="PDF",
+            command=lambda c="output": self._sort_treeview(c, False),
+        )
+
+        self.tree.column("file", width=260, anchor=tk.W)
+        self.tree.column("folder", width=380, anchor=tk.W)
+        self.tree.column("status", width=100, anchor=tk.CENTER)
+        self.tree.column("output", width=300, anchor=tk.W)
+
+        self.tree.bind("<Double-1>", self._open_selected_pdf)
+        ToolTip(
+            self.tree,
+            "Double-click a converted file to open its PDF."
+            + (" Drop .pub files or folders here to add them." if tkdnd else ""),
+        )
+        self._enable_drag_and_drop()
 
         tree_scroll = ttk.Scrollbar(
             tree_frame,
@@ -595,6 +623,20 @@ class PublisherPdfGui(tk.Tk):
         show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
         ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
 
+        reuse_chk = ttk.Checkbutton(
+            checks,
+            text="Reuse Publisher between files (faster)",
+            variable=self.reuse_publisher,
+        )
+        reuse_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(
+            reuse_chk,
+            "Keep one Publisher running for the whole batch instead of starting "
+            "it for every file. Much faster for large batches. Publisher is "
+            "restarted automatically after any failure and every "
+            "25 files.",
+        )
+
         action_row = ttk.Frame(root)
         action_row.pack(fill=tk.X, pady=(0, 8))
 
@@ -631,6 +673,18 @@ class PublisherPdfGui(tk.Tk):
         ToolTip(
             self.retry_btn,
             "Re-run conversion only for the files that failed or timed out in the last run.",
+        )
+
+        self.report_btn = ttk.Button(
+            action_row,
+            text="🗎 Save report",
+            command=self.save_report,
+            state=tk.DISABLED,
+        )
+        self.report_btn.pack(side=tk.LEFT, padx=(6, 0))
+        ToolTip(
+            self.report_btn,
+            "Save a CSV listing every converted file with its status, PDF path and any error.",
         )
 
         open_folder_chk = ttk.Checkbutton(
@@ -902,7 +956,7 @@ class PublisherPdfGui(tk.Tk):
             "",
             tk.END,
             iid=key,
-            values=(path.name, str(path.parent), "Ready"),
+            values=(path.name, str(path.parent), "Ready", ""),
         )
 
         return True
@@ -943,8 +997,13 @@ class PublisherPdfGui(tk.Tk):
         if not folder:
             return
 
-        source_folder = Path(folder).resolve()
+        added = self._add_folder_contents(Path(folder).resolve())
 
+        if added is not None:
+            self.status_text.set(f"Added {added} file(s) from folder.")
+
+    def _add_folder_contents(self, source_folder: Path) -> int | None:
+        """Queue every .pub in a folder. Returns the count, or None on error."""
         added = 0
 
         try:
@@ -958,11 +1017,32 @@ class PublisherPdfGui(tk.Tk):
         except Exception as exc:
             messagebox.showerror(
                 "Folder scan error",
-                f"Could not scan the selected folder:\n\n{exc}",
+                f"Could not scan {source_folder}:\n\n{exc}",
             )
+            return None
+
+        return added
+
+    def add_paths(self, paths: list[str]) -> None:
+        """Queue dropped or command-line paths: .pub files and folders."""
+        if self.is_conversion_running():
+            self.status_text.set("Can't add files while a conversion is running.")
             return
 
-        self.status_text.set(f"Added {added} file(s) from folder.")
+        added = 0
+
+        for raw in paths:
+            path = Path(raw)
+
+            if path.is_dir():
+                added += self._add_folder_contents(path.resolve()) or 0
+            elif self.add_path(path, source_root=None):
+                added += 1
+
+        if added:
+            self.status_text.set(f"Added {added} file(s).")
+        else:
+            self.status_text.set("No new .pub files were added.")
 
     def remove_selected(self) -> None:
         if self.is_conversion_running():
@@ -978,6 +1058,7 @@ class PublisherPdfGui(tk.Tk):
             self.tree.delete(key)
             self.file_keys.discard(key)
             self.file_source_roots.pop(key, None)
+            self._results.pop(key, None)
 
         self.files = [p for p in self.files if normalize_key(p) in self.file_keys]
 
@@ -997,6 +1078,8 @@ class PublisherPdfGui(tk.Tk):
         self.files.clear()
         self.file_keys.clear()
         self.file_source_roots.clear()
+        self._results.clear()
+        self.report_btn.configure(state=tk.DISABLED)
 
         self.status_text.set("File list cleared.")
 
@@ -1199,6 +1282,7 @@ class PublisherPdfGui(tk.Tk):
             print_style=PRINT_STYLE_CHOICES[self.print_style_label.get()],
             preserve_subfolders=self.preserve_subfolders.get(),
             timeout_seconds=timeout_seconds,
+            reuse_publisher=self.reuse_publisher.get(),
         )
 
     # -----------------------------------------------------------------------
@@ -1238,9 +1322,8 @@ class PublisherPdfGui(tk.Tk):
             key = normalize_key(path)
 
             if self.tree.exists(key):
-                values = list(self.tree.item(key, "values"))
-                values[2] = "Queued"
-                self.tree.item(key, values=values)
+                self.tree.set(key, "status", "Queued")
+                self.tree.set(key, "output", "")
 
         self.cancel_event.clear()
         self.pause_event.clear()
@@ -1275,7 +1358,7 @@ class PublisherPdfGui(tk.Tk):
         retry_keys = {
             key
             for key in self.tree.get_children()
-            if self.tree.set(key, "status") in ("Failed", "Timed out")
+            if self.tree.set(key, "status") in (STATUS_FAILED, STATUS_TIMED_OUT)
         }
 
         retry_files = [path for path in self.files if normalize_key(path) in retry_keys]
@@ -1318,9 +1401,74 @@ class PublisherPdfGui(tk.Tk):
         key = normalize_key(Path(path_string))
 
         if self.tree.exists(key):
-            values = list(self.tree.item(key, "values"))
-            values[2] = status
-            self.tree.item(key, values=values)
+            self.tree.set(key, "status", status)
+
+    def _record_result(self, source: str, status: str, output: str, error: str) -> None:
+        key = normalize_key(Path(source))
+        self._results[key] = {"source": source, "status": status, "output": output, "error": error}
+
+        if self.tree.exists(key):
+            self.tree.set(key, "output", output or error)
+
+        if status == STATUS_DONE and output:
+            self._run_outputs.append(Path(output))
+
+    def _open_selected_pdf(self, event=None) -> None:
+        key = self.tree.focus()
+        result = self._results.get(key)
+
+        if not result or result["status"] != STATUS_DONE:
+            return
+
+        pdf = Path(result["output"])
+
+        try:
+            if pdf.exists():
+                os.startfile(str(pdf))
+            else:
+                self.status_text.set(f"PDF no longer exists: {pdf.name}")
+        except Exception as exc:
+            self.log_line(f"Could not open {pdf}: {exc}")
+
+    def save_report(self) -> None:
+        if not self._results:
+            return
+
+        filename = filedialog.asksaveasfilename(
+            title="Save conversion report",
+            defaultextension=".csv",
+            initialfile=f"conversion_report_{time.strftime('%Y%m%d_%H%M%S')}.csv",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+
+        if not filename:
+            return
+
+        # Report in list order, for the files that have been converted.
+        rows = [self._results[key] for key in self.tree.get_children() if key in self._results]
+
+        try:
+            write_report(Path(filename), rows)
+        except OSError as exc:
+            messagebox.showerror("Report error", f"Could not save the report:\n\n{exc}")
+            return
+
+        self.status_text.set(f"Report saved: {Path(filename).name}")
+
+    def _enable_drag_and_drop(self) -> None:
+        if tkdnd is None:
+            return
+
+        try:
+            tkdnd.TkinterDnD._require(self)
+            self.tree.drop_target_register(tkdnd.DND_FILES)
+            self.tree.dnd_bind("<<Drop>>", self._on_drop)
+        except Exception as exc:
+            self.log_to_file(f"Drag and drop unavailable: {exc}")
+
+    def _on_drop(self, event):
+        self.add_paths(list(self.tk.splitlist(event.data)))
+        return event.action
 
     def _drain_ui_queue(self) -> None:
         close_now = False
@@ -1342,8 +1490,8 @@ class PublisherPdfGui(tk.Tk):
                 elif kind == "file_status":
                     self._set_file_status(message[1], message[2])
 
-                elif kind == "output":
-                    self._run_outputs.append(Path(message[1]))
+                elif kind == "result":
+                    self._record_result(*message[1:])
 
                 elif kind == "log":
                     self.log_line(message[1])
@@ -1392,6 +1540,7 @@ class PublisherPdfGui(tk.Tk):
                     self._update_progress_info()
                     self._finish_ui()
                     self.retry_btn.configure(state=tk.NORMAL if failed > 0 else tk.DISABLED)
+                    self.report_btn.configure(state=tk.NORMAL if self._results else tk.DISABLED)
 
                     if self._close_when_stopped:
                         close_now = True
@@ -1460,7 +1609,11 @@ class PublisherPdfGui(tk.Tk):
             self.log_line(f"Could not open output folder: {exc}")
 
 
-def main() -> int:
+def main(initial_paths: list[str] | None = None) -> int:
     app = PublisherPdfGui()
+
+    if initial_paths:
+        app.add_paths(initial_paths)
+
     app.mainloop()
     return 0

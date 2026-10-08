@@ -39,6 +39,21 @@ jobs:
         shell: cmd
         run: build_exe.bat
 
+      # The theme and drag-and-drop packages are loaded with importlib, which
+      # PyInstaller can't see; if they drop out of the spec's hidden imports
+      # the EXE still launches but silently loses them. Fail loudly instead.
+      - name: Check optional packages were bundled
+        shell: pwsh
+        run: |
+          $toc = Get-Content build\pub_to_pdf_convert\PYZ-00.toc -Raw
+          foreach ($module in "ttkbootstrap", "sv_ttk", "tkinterdnd2", "converter", "gui", "cli") {
+            if ($toc -notmatch "\('$module'") {
+              Write-Error "$module is missing from the EXE bundle."
+              exit 1
+            }
+          }
+          Write-Host "All expected modules are bundled - OK"
+
       # A full functional test needs Microsoft Publisher, which isn't
       # available on hosted runners. This at least catches a crash on
       # startup (bad imports, missing DLLs, a theming error, etc.) before

@@ -51,6 +51,7 @@ SETTINGS_VALIDATORS = {
     "print_style_label": _is_one_of(PRINT_STYLE_CHOICES),
     "preserve_subfolders": _is_bool,
     "timeout_seconds": _is_timeout,
+    "reuse_publisher": _is_bool,
     "bulk_source_folder": _is_str,
     "bulk_output_folder": _is_str,
 }

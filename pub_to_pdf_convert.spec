@@ -13,6 +13,13 @@ datas += collect_data_files('sv_ttk')
 datas += collect_data_files('ttkbootstrap')
 hiddenimports += collect_submodules('win32com')
 
+# gui.py loads these optional packages with importlib.import_module(), which
+# PyInstaller can't see, so they must be listed or the EXE silently falls
+# back to plain Tk styling / no drag and drop. Listing tkinterdnd2 also
+# triggers its PyInstaller hook, which bundles the native tkdnd library.
+hiddenimports += collect_submodules('ttkbootstrap')
+hiddenimports += ['sv_ttk', 'tkinterdnd2']
+
 # Optional app icon: used for the EXE and bundled for the window icon.
 icon_path = os.path.join(SPECPATH, 'icon.ico')
 icon = icon_path if os.path.exists(icon_path) else None
