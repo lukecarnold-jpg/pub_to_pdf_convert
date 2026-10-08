@@ -104,6 +104,50 @@ Commit hashes are short-form and refer to `main`.
     files marked Failed/Timed out in the last run, instead of requiring
     the whole batch to be re-queued.
 
+## 2026-10-08 to 2026-10-09 — Review fixes, restructure, CLI, LibreOffice
+
+Work on the `review-improvements` branch following a full project review.
+
+- `318344d` — Bug fixes and reliability:
+  - PDFs are exported to a temporary `~<name>.partial.pdf` and moved into
+    place only once complete (`write_pdf_atomically()`), so a failed export
+    can no longer delete an existing PDF when overwriting, or leave a
+    truncated one behind.
+  - Saved settings are validated on load (`sanitize_settings()`), so a
+    renamed option label can't crash a later conversion.
+  - Theme colors are read from the active ttk theme (`theme_colors()`)
+    instead of creating a second Tk root per tooltip or hard-coding a dark
+    palette; the starting theme follows the Windows light/dark setting.
+  - Stop now abandons the current file immediately (force-closing
+    Publisher), closing mid-batch offers to stop and close, unreadable
+    subfolders are skipped instead of aborting scans, tracebacks always go
+    to the log file, and the elapsed time/ETA tick every second.
+- `8461c97` — Split the ~2,200-line `main.py` into `converter.py` (no GUI
+  dependencies), `app_settings.py`, `gui.py` and `version.py`, leaving
+  `main.py` as the entry point; tests no longer need tkinter. The `.spec`
+  file became the single build configuration (it was previously
+  overwritten by `build_exe.bat`'s command-line flags), UPX was disabled to
+  reduce antivirus false positives, and pushing a `v*` tag now publishes a
+  GitHub Release. `WINDOWS11_UI_UPGRADE.md` was retired.
+- `c7e8d1d` — New features:
+  - `convert` command-line mode with a CSV `--report` and scripting exit
+    codes; files dropped on the EXE open the app with them queued.
+  - Optional Publisher reuse across a batch (`PublisherSession`), restarted
+    after any failure and every 25 files.
+  - A PDF column, double-click to open a PDF, a Save report button, and
+    optional drag and drop (`tkinterdnd2`).
+  - Fixed a long-standing packaging bug: `ttkbootstrap`/`sv_ttk` were
+    loaded via `importlib`, which PyInstaller can't see, so the shipped EXE
+    never contained them and always fell back to plain Tk styling. They are
+    now hidden imports, and CI fails if they go missing.
+  - Tests gained a fake Publisher COM object, covering the conversion path
+    itself for the first time.
+- `7753ac4` — LibreOffice fallback engine. With Publisher retired, an
+  Automatic/Publisher/LibreOffice converter choice was added; LibreOffice
+  runs headless with a dedicated profile and honors the same timeout, Stop
+  and safe-write behavior. A new CI job tests it against a real
+  LibreOffice.
+
 ## Notable design decisions
 
 A few choices recur throughout the history above and are worth calling out
@@ -114,15 +158,24 @@ for future contributors:
   constants (see the `PB_*` constants near the top of `main.py`) rather than
   `makepy`-generated bindings, so the app doesn't depend on a matching
   Publisher type library being registered on the target machine.
-- **One Publisher process per file.** `convert_one_file()` launches and
-  quits a fresh `Publisher.Application` instance for every `.pub` file
-  rather than reusing one instance across a batch. This is slower but
-  contains COM/document corruption to a single file instead of risking the
-  rest of the batch.
+- **One Publisher process per file, by default.** `convert_one_file()`
+  launches and quits a fresh `Publisher.Application` instance for every
+  `.pub` file. This is slower but contains COM/document corruption to a
+  single file instead of risking the rest of the batch. Reusing one
+  instance (`PublisherSession`) is opt-in, and even then the instance is
+  discarded after any failure.
+- **Never write the target PDF directly.** Every engine exports to a
+  temporary file beside the target and only an `os.replace()` of a
+  complete, non-empty PDF touches the real path.
+- **Conversion logic has no GUI dependencies.** `converter.py` imports
+  neither tkinter nor (when absent) pywin32, so the CLI and the test suite
+  use it directly, on any OS.
 - **Worker thread + queue, not direct UI calls.** `ConversionWorker` runs on
   a background `threading.Thread` and only ever communicates with the GUI
   by pushing tuples onto a `queue.Queue`, drained on the Tk main loop via
   `after()`. This keeps all Tkinter widget access on the main thread.
-- **Optional theming dependencies.** Both `ttkbootstrap` and `sv_ttk` are
-  imported defensively (`try`/`except ImportError`) so the app still runs
-  with stock `ttk` styling if neither is installed.
+- **Optional theming dependencies.** `ttkbootstrap`, `sv_ttk` and
+  `tkinterdnd2` are imported defensively (`try`/`except ImportError`) so
+  the app still runs with stock `ttk` styling (and no drag and drop) if
+  they're missing. Because they're imported via `importlib`, they must be
+  listed as hidden imports in the `.spec`.
