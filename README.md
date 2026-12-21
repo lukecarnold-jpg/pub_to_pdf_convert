@@ -22,7 +22,8 @@ The default, **Automatic**, uses Publisher when it's installed and LibreOffice o
 - Save PDFs beside each `.pub` file or in a chosen output folder.
 - Keep each added folder's subfolder structure in the output folder.
 - Sort the file list by clicking on the column headers.
-- Overwrite existing PDFs, automatically create unique filenames, or skip files that already have a PDF (`--skip-existing`, or the **Skip files that already have a PDF** option). The app remembers which `.pub` each PDF came from, so files that share a name are never mistaken for one another; if it can't tell, it converts the file again under a new name. Each PDF is written to a temporary file first and only moved into place once it's complete, so a failed conversion never destroys an existing PDF or leaves a half-written one behind.
+- Overwrite existing PDFs, automatically create unique filenames, or skip files whose PDF is already there and up to date (`--skip-existing`, or the **Skip files with an up-to-date PDF** option). The app remembers which `.pub` each PDF came from, so files that share a name are never mistaken for one another; if it can't tell, it converts the file again under a new name.
+- With the skip option on, a `.pub` that has changed since is converted again and its old PDF is replaced. If that PDF may have been edited, or wasn't recorded by this app, it is kept and the new one gets a numbered name.
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
@@ -176,7 +177,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 - The Publisher engine uses late-bound COM automation through `pywin32`. The LibreOffice engine runs `soffice --headless --convert-to pdf` with its own dedicated LibreOffice profile, so it works even while you have LibreOffice open.
 - Files added one at a time have no folder structure to keep, so their PDFs go directly in the output folder.
 - If overwriting is disabled, duplicate output filenames are made unique automatically.
-- Settings and the persistent log file are stored per-user under `%LOCALAPPDATA%\pub_to_pdf_convert\` (`settings.json` and `log.txt`, rotated to `log.txt.old` once it exceeds 2 MB). `converted.sqlite3`, in the same folder, records which `.pub` each PDF came from; deleting it is safe.
+- Settings and the persistent log file are stored per-user under `%LOCALAPPDATA%\pub_to_pdf_convert\` (`settings.json` and `log.txt`, rotated to `log.txt.old` once it exceeds 2 MB). `converted.sqlite3`, in the same folder, records which `.pub` each PDF came from and when both were last changed; deleting it is safe.
 
 ## Files
 

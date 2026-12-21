@@ -120,8 +120,8 @@ class ConversionSettings:
     # "publisher", "libreoffice", or "auto" (Publisher if installed, else
     # LibreOffice). The worker resolves "auto" before converting.
     engine: str = "publisher"
-    # Leave alone files whose PDF already exists, instead of writing a
-    # numbered copy. Cannot be combined with overwrite_existing.
+    # Leave alone files whose PDF already exists and is up to date, instead of
+    # writing a numbered copy. Cannot be combined with overwrite_existing.
     skip_existing: bool = False
 
     def __post_init__(self) -> None:
@@ -343,20 +343,60 @@ def target_pdf_path(
     return make_unique_path(base, used_output_keys, check_disk=not settings.overwrite_existing)
 
 
+# Some drives (FAT, some network shares) only store times to within 2 seconds.
+TIMESTAMP_TOLERANCE_NS = 2_000_000_000
+
+
+@dataclass(frozen=True)
+class FileStamp:
+    """A file's size and modified time, used to notice that it has changed."""
+
+    mtime_ns: int
+    size: int
+
+    @classmethod
+    def of(cls, path: Path) -> FileStamp | None:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+
+        return cls(info.st_mtime_ns, info.st_size)
+
+    def matches(self, other: FileStamp | None) -> bool:
+        return (
+            other is not None
+            and self.size == other.size
+            and abs(self.mtime_ns - other.mtime_ns) <= TIMESTAMP_TOLERANCE_NS
+        )
+
+
+@dataclass(frozen=True)
+class OutputEntry:
+    """What is remembered about one PDF. Entries from v1.3.0 or earlier have no stamps."""
+
+    source_key: str
+    source_stamp: FileStamp | None = None  # the .pub, just before converting
+    pdf_stamp: FileStamp | None = None  # the PDF, just after converting
+
+
 class OutputRecord:
     """
-    Remembers which .pub file each PDF was made from.
+    Remembers which .pub file each PDF was made from, and what both files
+    looked like at the time.
 
     "Skip existing" needs this: when two files are both called x.pub, finding
-    an x.pdf doesn't say which of them it came from. The record is a small
-    SQLite database, saved after every file. If it can't be used, the current
-    run is still tracked in memory.
+    an x.pdf doesn't say which of them it came from, or whether that file has
+    changed since. The record is a small SQLite database, saved after every
+    file. If it can't be used, the current run is still tracked in memory.
 
     Use it from one thread only.
     """
 
+    _STAMP_COLUMNS = ("source_mtime_ns", "source_size", "pdf_mtime_ns", "pdf_size")
+
     def __init__(self, path: Path | None = None):
-        self._sources: dict[str, str] = {}  # this run: PDF key -> source key
+        self._entries: dict[str, OutputEntry] = {}  # this run, by PDF key
         self._db: sqlite3.Connection | None = None
 
         if path is None:
@@ -365,8 +405,16 @@ class OutputRecord:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._db = sqlite3.connect(path)
+            # Locked, so two copies of the app can't both add the columns.
+            self._db.execute("BEGIN IMMEDIATE")
             self._db.execute("CREATE TABLE IF NOT EXISTS outputs (pdf TEXT PRIMARY KEY, source TEXT NOT NULL)")
             self._db.execute("CREATE INDEX IF NOT EXISTS outputs_source ON outputs (source)")
+            existing = {row[1] for row in self._db.execute("PRAGMA table_info(outputs)")}
+
+            for column in self._STAMP_COLUMNS:
+                if column not in existing:
+                    self._db.execute(f"ALTER TABLE outputs ADD COLUMN {column} INTEGER")
+
             self._db.commit()
         except (OSError, sqlite3.Error) as exc:
             self._stop_saving(exc)
@@ -375,56 +423,66 @@ class OutputRecord:
         logger.warning("Could not use the record of converted files: %s", exc)
         self.close()
 
-    def _query(self, sql: str, value: str) -> list[str]:
+    def _saved(self, column: str, key: str) -> dict[str, OutputEntry]:
         if self._db is None:
-            return []
+            return {}
 
         try:
-            return [row[0] for row in self._db.execute(sql, (value,))]
+            rows = self._db.execute(
+                f"SELECT pdf, source, {', '.join(self._STAMP_COLUMNS)} FROM outputs WHERE {column} = ? ORDER BY pdf",
+                (key,),
+            ).fetchall()
         except sqlite3.Error as exc:
             self._stop_saving(exc)
-            return []
+            return {}
 
-    def source_key_for(self, pdf: Path) -> str | None:
-        """The key of the .pub a PDF was made from, or None if unknown."""
+        def stamp(mtime_ns: int | None, size: int | None) -> FileStamp | None:
+            return None if mtime_ns is None or size is None else FileStamp(mtime_ns, size)
+
+        return {row[0]: OutputEntry(row[1], stamp(row[2], row[3]), stamp(row[4], row[5])) for row in rows}
+
+    def entry_for(self, pdf: Path) -> OutputEntry | None:
+        """What is known about a PDF, or None if this app has no record of it."""
         key = normalize_key(pdf)
+        return self._entries.get(key) or self._saved("pdf", key).get(key)
 
-        if key in self._sources:
-            return self._sources[key]
-
-        rows = self._query("SELECT source FROM outputs WHERE pdf = ?", key)
-        return rows[0] if rows else None
-
-    def existing_pdf_for(self, source_pub: Path, folder: Path) -> Path | None:
-        """A PDF in folder that was made from source_pub and still exists."""
+    def pdfs_from(self, source_pub: Path, folder: Path) -> list[tuple[Path, OutputEntry]]:
+        """The PDFs in folder that were made from source_pub and still exist."""
         source_key = normalize_key(source_pub)
         folder_key = normalize_key(folder)
-        pdf_keys = self._query("SELECT pdf FROM outputs WHERE source = ? ORDER BY pdf", source_key)
-        pdf_keys += [pdf for pdf, source in self._sources.items() if source == source_key]
+        # This run's entries win: it may have replaced a PDF with another file's.
+        entries = {**self._saved("source", source_key), **self._entries}
+        found = []
 
-        for pdf_key in pdf_keys:
+        for pdf_key, entry in entries.items():
             pdf = Path(pdf_key)
 
-            # Checked again because this run may have replaced that PDF.
-            if (
-                normalize_key(pdf.parent) == folder_key
-                and self.source_key_for(pdf) == source_key
-                and pdf.exists()
-            ):
+            if entry.source_key == source_key and normalize_key(pdf.parent) == folder_key and pdf.exists():
                 # Keys are lower case on Windows; show the name as it is on disk.
-                return folder / pdf.resolve().name
+                found.append((folder / pdf.resolve().name, entry))
 
-        return None
+        return found
 
-    def add(self, source_pub: Path, pdf: Path) -> None:
-        row = (normalize_key(pdf), normalize_key(source_pub))
-        self._sources[row[0]] = row[1]
+    def add(self, source_pub: Path, pdf: Path, source_stamp: FileStamp | None = None) -> None:
+        """Remember a new PDF. source_stamp must be from before the conversion."""
+        key = normalize_key(pdf)
+        entry = OutputEntry(normalize_key(source_pub), source_stamp, FileStamp.of(pdf))
+        self._entries[key] = entry
 
         if self._db is None:
             return
 
+        values: list[str | int | None] = [key, entry.source_key]
+
+        for stamp in (entry.source_stamp, entry.pdf_stamp):
+            values += [stamp.mtime_ns, stamp.size] if stamp else [None, None]
+
         try:
-            self._db.execute("INSERT OR REPLACE INTO outputs (pdf, source) VALUES (?, ?)", row)
+            self._db.execute(
+                f"INSERT OR REPLACE INTO outputs (pdf, source, {', '.join(self._STAMP_COLUMNS)}) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                values,
+            )
             self._db.commit()
         except sqlite3.Error as exc:
             self._stop_saving(exc)
@@ -433,6 +491,15 @@ class OutputRecord:
         if self._db is not None:
             self._db.close()
             self._db = None
+
+
+@dataclass(frozen=True)
+class ExistingPdf:
+    """What "skip existing" found for a file."""
+
+    up_to_date: Path | None = None  # nothing to do
+    outdated: Path | None = None  # an older PDF of this file
+    can_replace: bool = False  # the outdated PDF is ours, and untouched since
 
 
 def format_exception(exc: BaseException) -> str:
@@ -1311,28 +1378,54 @@ class ConversionWorker(threading.Thread):
         source_root: Path | None,
         record: OutputRecord,
         expected_counts: Counter[str],
-    ) -> Path | None:
+    ) -> ExistingPdf:
         """
-        The PDF an earlier run made from this file, or None if it still needs
-        converting. When unsure whose PDF it is, convert: an extra PDF is
-        better than a file that was silently missed.
+        Look for a PDF an earlier run made from this file, and whether the
+        file has changed since. When unsure whose PDF it is, report nothing
+        so the file is converted: an extra PDF is better than a file that was
+        silently missed.
         """
         expected = expected_pdf_path(source_pub, self.settings, source_root)
-        recorded = record.existing_pdf_for(source_pub, expected.parent)
+        current = FileStamp.of(source_pub)
 
-        if recorded is not None:
-            return recorded
+        def is_up_to_date(pdf: Path, made_from: FileStamp | None) -> bool:
+            if made_from is not None and current is not None:
+                return made_from.matches(current)
+
+            # No record of what it was made from, so go by which is newer.
+            made = FileStamp.of(pdf)
+            return (
+                current is None
+                or made is None
+                or current.mtime_ns <= made.mtime_ns + TIMESTAMP_TOLERANCE_NS
+            )
+
+        recorded = record.pdfs_from(source_pub, expected.parent)
+
+        for pdf, entry in recorded:
+            if is_up_to_date(pdf, entry.source_stamp):
+                return ExistingPdf(up_to_date=pdf)
+
+        for pdf, entry in recorded:
+            # Never replace a PDF that someone has edited since we made it.
+            if entry.pdf_stamp is not None and entry.pdf_stamp.matches(FileStamp.of(pdf)):
+                return ExistingPdf(outdated=pdf, can_replace=True)
+
+        if recorded:
+            return ExistingPdf(outdated=recorded[0][0])
 
         # A PDF with no record (made by an older version or another program)
         # is taken to be this file's only if no other file here could own it.
         if (
             expected.exists()
-            and record.source_key_for(expected) is None
+            and record.entry_for(expected) is None
             and expected_counts[normalize_key(expected)] == 1
         ):
-            return expected
+            if is_up_to_date(expected, None):
+                return ExistingPdf(up_to_date=expected)
+            return ExistingPdf(outdated=expected)
 
-        return None
+        return ExistingPdf()
 
     def emit(self, kind: str, *payload) -> None:
         self.ui_queue.put((kind, *payload))
@@ -1376,22 +1469,38 @@ class ConversionWorker(threading.Thread):
                 try:
                     source_root = self.source_roots.get(normalize_key(source_pub))
 
+                    existing = ExistingPdf()
+
                     if self.settings.skip_existing:
                         existing = self._find_existing_pdf(source_pub, source_root, record, expected_counts)
 
-                        if existing is not None:
-                            used_output_keys.add(normalize_key(existing))
-                            self._report(source_pub, STATUS_SKIPPED, existing)
-                            self.emit("log", f"  SKIPPED (PDF already exists): {source_pub}")
-                            continue
+                    if existing.up_to_date is not None:
+                        used_output_keys.add(normalize_key(existing.up_to_date))
+                        self._report(source_pub, STATUS_SKIPPED, existing.up_to_date)
+                        self.emit("log", f"  SKIPPED (PDF is up to date): {source_pub}")
+                        continue
 
-                    target_pdf = target_pdf_path(
-                        source_pub,
-                        self.settings,
-                        used_output_keys,
-                        source_root=source_root,
-                    )
+                    if existing.outdated is not None and existing.can_replace:
+                        target_pdf = existing.outdated
+                        self.emit("log", f"  CHANGED since its PDF was made, replacing it: {source_pub}")
+                    else:
+                        target_pdf = target_pdf_path(
+                            source_pub,
+                            self.settings,
+                            used_output_keys,
+                            source_root=source_root,
+                        )
 
+                        if existing.outdated is not None:
+                            self.emit(
+                                "log",
+                                f"  CHANGED since its PDF was made. Keeping {existing.outdated.name}, "
+                                f"which may have been edited: {source_pub}",
+                            )
+
+                    # Taken before converting, so an edit made meanwhile is
+                    # noticed next time.
+                    source_stamp = FileStamp.of(source_pub)
                     used_output_keys.add(normalize_key(target_pdf))
 
                     self.emit("file_status", str(source_pub), "Converting")
@@ -1408,7 +1517,7 @@ class ConversionWorker(threading.Thread):
                         session=session,
                     )
 
-                    record.add(source_pub, target_pdf)
+                    record.add(source_pub, target_pdf, source_stamp)
                     succeeded += 1
                     self._report(source_pub, STATUS_DONE, target_pdf)
                     self.emit("log", f"  OK: {target_pdf}")

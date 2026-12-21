@@ -55,7 +55,7 @@ main.py ──┬── gui.py ──┐
 | Outcomes | `STATUS_*` | Final status of each file |
 | Finding files | `iter_pub_files` | Folder scan; skips lock files and unreadable subfolders |
 | Output paths | `expected_pdf_path`, `target_pdf_path`, `make_unique_path` | Where a PDF goes, and how name clashes are resolved |
-| Skip existing | `OutputRecord` | Remembers which `.pub` each PDF came from |
+| Skip existing | `OutputRecord`, `FileStamp` | Remembers which `.pub` each PDF came from, and whether either has changed |
 | Reports | `write_report`, `ReportWriter` | CSV written all at once (GUI) or row by row (CLI) |
 | Safe writing | `write_pdf_atomically`, `partial_pdf_path` | Export to a temporary file, then move it into place |
 | Publisher engine | `start_publisher_tracked`, `convert_with_app`, `convert_one_file` | COM automation of Microsoft Publisher |
@@ -73,7 +73,8 @@ main.py ──┬── gui.py ──┐
 3. The worker calls `resolve_engine`, then for each file:
    1. waits while paused, and stops if cancelled;
    2. with "skip existing" on, skips the file if an earlier run already made
-      its PDF (`_find_existing_pdf`; when unsure, it converts);
+      its PDF and it hasn't changed since (`_find_existing_pdf`; when unsure,
+      it converts);
    3. picks the output path with `target_pdf_path`;
    4. calls `convert_one_file_with_timeout`, which uses LibreOffice, a reused
       Publisher, or a fresh Publisher;
