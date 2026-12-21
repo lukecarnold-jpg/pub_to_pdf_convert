@@ -182,38 +182,61 @@ Work on the `improve-build-script` branch (pull request #2).
   - Added `tests/test_review_fixes.py`.
 - `62533a2` — Updated the README, limited `pywin32` to Windows in
   `requirements.txt`, and added Python 3.14 to the test matrix.
-- Added `STRUCTURE.md`, describing the code layout and conversion flow.
+- `a3d789c` — Added `STRUCTURE.md`, describing the code layout and conversion flow.
 
-Follow-up, on the `fix-bulk-conversion` branch, after v1.2.0 was published as a
-pre-release:
+## 2026-12-21 — Releases v1.2.0 to v1.3.0
 
-- "Skip existing" could silently miss a file: when two files with the same name
-  went to one folder, the second was taken as already converted. The app now
-  records which `.pub` each PDF came from (`OutputRecord`), and converts
-  whenever it can't be sure.
-- Bulk loading scans in the background, can be cancelled, and keeps the current
-  list unless the scan finds files. This replaces the UI-thread scan noted above.
-- The window opens wide enough to show every option, and the Publisher-only
-  options moved beside the converter menu.
-- Added `tests/test_bulk_conversion.py`, with the first GUI tests, and stopped
-  the CLI tests writing to the real app data folder.
+The first published releases. v1.2.0 to v1.2.2 are pre-releases; v1.3.0 is the
+first full release.
 
-After v1.2.1: the window's height is also fitted to its content and the screen,
-and only the file list and log shrink when space is short. Before, the progress
-bar and log could be hidden at the opening size, and the Convert button too on a
-768-pixel-high screen.
+### v1.2.0 (pre-release)
 
-On the `merge-file-sections` branch, the "Manual file selection" and "Bulk folder
-conversion" sections became one **Files to convert** section. **Add folder** now
-covers bulk loading, and "Keep subfolder structure" moved beside the output
-folder. "Load and convert now" and the separate bulk folder boxes were removed.
-**Convert to PDF** now leaves out files already marked Done, since adding a folder
-no longer replaces the list.
+- The license and review work above (pull requests #1 to #3).
+- Its "skip existing" option could miss files; see v1.2.1.
 
-**Still to check on Windows with real Publisher:** the process tracking, the
-`Close` change, and reuse mode. Microsoft's reference says `Open` works only in
-a new Publisher instance, and that closing the active publication in the
-current instance causes an error, so reuse mode may not work as intended.
+### v1.2.1 (pre-release)
+
+- `5377bca` — Fixes to bulk conversion (pull request #5):
+  - "Skip existing" could silently miss a file: when two files with the same
+    name went to one folder, the second was taken as already converted. The app
+    now records which `.pub` each PDF came from (`OutputRecord`), and converts
+    whenever it can't be sure.
+  - Bulk loading scans in the background, can be cancelled, and keeps the
+    current list unless the scan finds files.
+  - Added `tests/test_bulk_conversion.py`, with the first GUI tests, and stopped
+    the CLI tests writing to the real app data folder.
+- `5ab55cd` — The window opens wide enough to show every option, and the
+  Publisher-only options moved beside the converter menu.
+
+### v1.2.2 (pre-release)
+
+- `99799a7` — The window's height is fitted to its content and the screen, and
+  only the file list and log shrink when space is short (pull request #7).
+  Before, the progress bar and log could be hidden at the opening size, and the
+  Convert button too on a 768-pixel-high screen.
+
+### v1.3.0
+
+Both changes are from pull request #8.
+
+- `b9e2719` — The "Manual file selection" and "Bulk folder conversion" sections
+  became one **Files to convert** section. **Add folder** now covers bulk
+  loading, and adds to the list instead of replacing it. "Keep subfolder
+  structure" moved beside the output folder. "Load and convert now" and the
+  separate bulk folder boxes were removed.
+- `84e5ba6` — **Convert to PDF** leaves out files already marked Done, and asks
+  before converting again if every file is done.
+
+v1.3.0 was built as a pre-release and made a full release the same day, before
+any recorded test with real Publisher. Its release notes say so.
+
+### Still to check on Windows with real Publisher
+
+- The process tracking and the `Close` change.
+- Reuse mode. Microsoft's reference says `Open` works only in a new Publisher
+  instance, and that closing the active publication in the current instance
+  causes an error, so it may not work as intended.
+- The v1.3.0 window layout, which has only been measured, not looked at.
 
 ## Notable design decisions
 
