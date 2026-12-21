@@ -340,11 +340,23 @@ class PublisherPdfGui(tk.Tk):
             apply_sv_ttk_theme("dark" if is_windows_dark_mode() else "light")
 
         self._apply_theme_colors()
+        self._fit_width_to_content()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
 
         self.log_line(f"--- Application started (v{APP_VERSION}) ---")
+
+    def _fit_width_to_content(self) -> None:
+        """
+        Open wide enough to show every option. How much that takes depends on
+        the theme, fonts and display scaling, so measure it. Never wider than
+        the screen.
+        """
+        self.update_idletasks()
+        width = min(max(1100, self.winfo_reqwidth()), self.winfo_screenwidth())
+        self.minsize(width, 800)
+        self.geometry(f"{width}x800")
 
     def _apply_theme_colors(self) -> None:
         """Recolor the plain tk widgets that ttk themes don't style themselves."""
@@ -655,7 +667,7 @@ class PublisherPdfGui(tk.Tk):
             textvariable=self.engine_label,
             values=list(ENGINE_CHOICES.keys()),
             state="readonly",
-            width=48,
+            width=46,
         )
         self.engine_combo.pack(side=tk.LEFT, padx=(6, 0))
         ToolTip(
@@ -663,6 +675,28 @@ class PublisherPdfGui(tk.Tk):
             "Microsoft Publisher gives the most faithful PDFs. LibreOffice is free "
             "and works without Publisher, but complex layouts may not match "
             f"exactly, and it ignores {LIBREOFFICE_IGNORED_OPTIONS}.",
+        )
+
+        show_pub_chk = ttk.Checkbutton(
+            engine_row,
+            text="Show Publisher window while converting",
+            variable=self.show_publisher_window,
+        )
+        show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
+
+        reuse_chk = ttk.Checkbutton(
+            engine_row,
+            text="Reuse Publisher between files (faster)",
+            variable=self.reuse_publisher,
+        )
+        reuse_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(
+            reuse_chk,
+            "Keep one Publisher running for the whole batch instead of starting "
+            "it for every file. Much faster for large batches. Publisher is "
+            "restarted automatically after any failure and every "
+            "25 files.",
         )
 
         checks = ttk.Frame(options)
@@ -701,28 +735,6 @@ class PublisherPdfGui(tk.Tk):
         )
         pdfa_chk.pack(side=tk.LEFT, padx=(20, 0))
         ToolTip(pdfa_chk, "Create a PDF/A compliant document suitable for long-term archiving.")
-
-        show_pub_chk = ttk.Checkbutton(
-            checks,
-            text="Show Publisher window while converting",
-            variable=self.show_publisher_window,
-        )
-        show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
-
-        reuse_chk = ttk.Checkbutton(
-            checks,
-            text="Reuse Publisher between files (faster)",
-            variable=self.reuse_publisher,
-        )
-        reuse_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(
-            reuse_chk,
-            "Keep one Publisher running for the whole batch instead of starting "
-            "it for every file. Much faster for large batches. Publisher is "
-            "restarted automatically after any failure and every "
-            "25 files.",
-        )
 
         action_row = ttk.Frame(root)
         action_row.pack(fill=tk.X, pady=(0, 8))

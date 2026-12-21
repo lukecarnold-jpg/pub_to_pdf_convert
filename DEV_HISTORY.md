@@ -193,6 +193,8 @@ pre-release:
   whenever it can't be sure.
 - Bulk loading scans in the background, can be cancelled, and keeps the current
   list unless the scan finds files. This replaces the UI-thread scan noted above.
+- The window opens wide enough to show every option, and the Publisher-only
+  options moved beside the converter menu.
 - Added `tests/test_bulk_conversion.py`, with the first GUI tests, and stopped
   the CLI tests writing to the real app data folder.
 

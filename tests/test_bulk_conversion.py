@@ -201,6 +201,11 @@ class GuiBulkLoadTests(TempFolderTestCase):
     def finish_scan(self):
         self.wait_until(lambda: self.app._scan is None)
 
+    def test_window_opens_wide_enough_for_every_option(self):
+        self.app.update_idletasks()
+        needed = min(self.app.winfo_reqwidth(), self.app.winfo_screenwidth())
+        self.assertGreaterEqual(self.app.minsize()[0], needed)
+
     def test_successful_load_replaces_the_list(self):
         files = [self.make_pub("a/x.pub"), self.make_pub("b/x.pub")]
         self.app.load_bulk_folder()
