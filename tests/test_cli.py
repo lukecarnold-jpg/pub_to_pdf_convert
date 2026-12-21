@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,6 +63,11 @@ class RunTests(unittest.TestCase):
 
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
+        # Keep the log and conversion record out of the real app data folder.
+        for name, value in (("app_data_dir", self.root / "appdata"), ("output_record_path", self.root / "appdata" / "r.sqlite3")):
+            patcher = mock.patch.object(cli, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         (self.root / "in" / "nested").mkdir(parents=True)
         for name in ("in/good.pub", "in/nested/also_good.pub", "in/bad.pub"):
             (self.root / name).write_text("x", encoding="utf-8")

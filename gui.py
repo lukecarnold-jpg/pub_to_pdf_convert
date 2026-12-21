@@ -12,13 +12,13 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from app_settings import SETTINGS_VALIDATORS, app_data_dir, sanitize_settings
+from app_settings import SETTINGS_VALIDATORS, app_data_dir, output_record_path, sanitize_settings
 from converter import (
     ENGINE_CHOICES,
     LIBREOFFICE_IGNORED_OPTIONS,
@@ -29,6 +29,7 @@ from converter import (
     INTENT_CHOICES,
     MAX_TIMEOUT_SECONDS,
     PRINT_STYLE_CHOICES,
+    CancelledError,
     ConversionSettings,
     ConversionWorker,
     format_exception,
@@ -255,6 +256,20 @@ PAUSE_LABEL = "⏸ Pause"
 RESUME_LABEL = "▶ Resume"
 
 
+@dataclass
+class FolderScan:
+    """A folder scan running in the background. Only one runs at a time."""
+
+    folders: list[Path]
+    include_subfolders: bool
+    # For a bulk load: where the PDFs go. None when just adding folders.
+    bulk_output: Path | None = None
+    convert_when_done: bool = False
+    # Files already added directly, e.g. dropped together with the folders.
+    already_added: int = 0
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+
 class PublisherPdfGui(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -275,6 +290,7 @@ class PublisherPdfGui(tk.Tk):
         self.cancel_event = threading.Event()
         self.pause_event = threading.Event()
         self.worker: ConversionWorker | None = None
+        self._scan: FolderScan | None = None
         self._close_when_stopped = False
         self._run_outputs: list[Path] = []
         # Latest result per file key: {"source", "status", "output", "error"}.
@@ -324,11 +340,23 @@ class PublisherPdfGui(tk.Tk):
             apply_sv_ttk_theme("dark" if is_windows_dark_mode() else "light")
 
         self._apply_theme_colors()
+        self._fit_width_to_content()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
 
         self.log_line(f"--- Application started (v{APP_VERSION}) ---")
+
+    def _fit_width_to_content(self) -> None:
+        """
+        Open wide enough to show every option. How much that takes depends on
+        the theme, fonts and display scaling, so measure it. Never wider than
+        the screen.
+        """
+        self.update_idletasks()
+        width = min(max(1100, self.winfo_reqwidth()), self.winfo_screenwidth())
+        self.minsize(width, 800)
+        self.geometry(f"{width}x800")
 
     def _apply_theme_colors(self) -> None:
         """Recolor the plain tk widgets that ttk themes don't style themselves."""
@@ -474,7 +502,16 @@ class PublisherPdfGui(tk.Tk):
             bulk_options_row,
             text="Load and convert now",
             command=self.convert_bulk_folder_now,
-        ).pack(side=tk.LEFT, padx=(0, 0))
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.cancel_scan_btn = ttk.Button(
+            bulk_options_row,
+            text="Cancel scan",
+            command=self.cancel_scan,
+            state=tk.DISABLED,
+        )
+        self.cancel_scan_btn.pack(side=tk.LEFT)
+        ToolTip(self.cancel_scan_btn, "Stop looking for files. The current list is kept.")
 
         list_frame = ttk.LabelFrame(root, text="Files to convert", padding=8)
         list_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
@@ -630,7 +667,7 @@ class PublisherPdfGui(tk.Tk):
             textvariable=self.engine_label,
             values=list(ENGINE_CHOICES.keys()),
             state="readonly",
-            width=48,
+            width=46,
         )
         self.engine_combo.pack(side=tk.LEFT, padx=(6, 0))
         ToolTip(
@@ -638,6 +675,28 @@ class PublisherPdfGui(tk.Tk):
             "Microsoft Publisher gives the most faithful PDFs. LibreOffice is free "
             "and works without Publisher, but complex layouts may not match "
             f"exactly, and it ignores {LIBREOFFICE_IGNORED_OPTIONS}.",
+        )
+
+        show_pub_chk = ttk.Checkbutton(
+            engine_row,
+            text="Show Publisher window while converting",
+            variable=self.show_publisher_window,
+        )
+        show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
+
+        reuse_chk = ttk.Checkbutton(
+            engine_row,
+            text="Reuse Publisher between files (faster)",
+            variable=self.reuse_publisher,
+        )
+        reuse_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(
+            reuse_chk,
+            "Keep one Publisher running for the whole batch instead of starting "
+            "it for every file. Much faster for large batches. Publisher is "
+            "restarted automatically after any failure and every "
+            "25 files.",
         )
 
         checks = ttk.Frame(options)
@@ -676,28 +735,6 @@ class PublisherPdfGui(tk.Tk):
         )
         pdfa_chk.pack(side=tk.LEFT, padx=(20, 0))
         ToolTip(pdfa_chk, "Create a PDF/A compliant document suitable for long-term archiving.")
-
-        show_pub_chk = ttk.Checkbutton(
-            checks,
-            text="Show Publisher window while converting",
-            variable=self.show_publisher_window,
-        )
-        show_pub_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(show_pub_chk, "Make the Microsoft Publisher application window visible during conversion.")
-
-        reuse_chk = ttk.Checkbutton(
-            checks,
-            text="Reuse Publisher between files (faster)",
-            variable=self.reuse_publisher,
-        )
-        reuse_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(
-            reuse_chk,
-            "Keep one Publisher running for the whole batch instead of starting "
-            "it for every file. Much faster for large batches. Publisher is "
-            "restarted automatically after any failure and every "
-            "25 files.",
-        )
 
         action_row = ttk.Frame(root)
         action_row.pack(fill=tk.X, pady=(0, 8))
@@ -897,6 +934,7 @@ class PublisherPdfGui(tk.Tk):
             self.stop_conversion()
             return
 
+        self.cancel_scan()
         self._save_settings()
         self.destroy()
 
@@ -1001,6 +1039,24 @@ class PublisherPdfGui(tk.Tk):
         # Reverse the sort direction for the next click
         self.tree.heading(col, command=lambda c=col: self._sort_treeview(c, not reverse))
 
+    def _list_is_locked(self) -> bool:
+        """True (after telling the user why) if the file list can't change now."""
+        if self.is_conversion_running():
+            messagebox.showinfo(
+                "Conversion in progress",
+                "You cannot change the file list while conversion is running.",
+            )
+            return True
+
+        if self._scan is not None:
+            messagebox.showinfo(
+                "Scan in progress",
+                "Wait for the folder scan to finish, or click Cancel scan.",
+            )
+            return True
+
+        return False
+
     def add_path(self, path: Path, source_root: Path | None = None) -> bool:
         path = path.resolve()
 
@@ -1013,6 +1069,10 @@ class PublisherPdfGui(tk.Tk):
         if path.name.startswith("~$"):
             return False
 
+        return self._add_checked_path(path, source_root)
+
+    def _add_checked_path(self, path: Path, source_root: Path | None) -> bool:
+        """Add a resolved .pub path without touching the disk again."""
         key = normalize_key(path)
 
         if key in self.file_keys:
@@ -1031,15 +1091,8 @@ class PublisherPdfGui(tk.Tk):
 
         return True
 
-    def _log_skipped_folder(self, exc: OSError) -> None:
-        self.log_line(f"Skipped unreadable folder: {exc.filename} ({exc.strerror or exc})")
-
     def add_files(self) -> None:
-        if self.is_conversion_running():
-            messagebox.showinfo(
-                "Conversion in progress",
-                "You cannot change the file list while conversion is running.",
-            )
+        if self._list_is_locked():
             return
 
         filenames = filedialog.askopenfilenames(
@@ -1055,11 +1108,7 @@ class PublisherPdfGui(tk.Tk):
             self.status_text.set("No new .pub files were added.")
 
     def add_folder(self) -> None:
-        if self.is_conversion_running():
-            messagebox.showinfo(
-                "Conversion in progress",
-                "You cannot change the file list while conversion is running.",
-            )
+        if self._list_is_locked():
             return
 
         folder = filedialog.askdirectory(title="Select folder containing Publisher files")
@@ -1067,36 +1116,91 @@ class PublisherPdfGui(tk.Tk):
         if not folder:
             return
 
-        self._scan_folder(Path(folder).resolve())
+        self._start_scan(FolderScan([Path(folder).resolve()], self.include_subfolders.get()))
 
-    def _scan_folder(self, source_folder: Path) -> None:
+    def _start_scan(self, scan: FolderScan) -> None:
         """
-        Find the .pub files in a folder on a background thread, so a slow or
-        network folder can't freeze the window. The results come back on the
-        UI queue and are added in _drain_ui_queue.
+        Find the .pub files in folders on a background thread, so a slow or
+        network folder can't freeze the window. The outcome comes back on the
+        UI queue and is handled by _finish_scan.
         """
-        include_subfolders = self.include_subfolders.get()
-        name = source_folder.name or str(source_folder)
-        self.status_text.set(f"Scanning {name}...")
+        self._scan = scan
+        self.start_btn.configure(state=tk.DISABLED)
+        self.retry_btn.configure(state=tk.DISABLED)
+        self.cancel_scan_btn.configure(state=tk.NORMAL)
+        self.status_text.set("Scanning for .pub files...")
 
         def report_skipped(exc: OSError) -> None:
             self.ui_queue.put(("log", f"Skipped unreadable folder: {exc.filename} ({exc.strerror or exc})"))
 
-        def scan() -> None:
-            try:
-                paths = list(iter_pub_files(source_folder, include_subfolders, on_error=report_skipped))
-            except Exception as exc:
-                self.ui_queue.put(("scan_error", str(source_folder), str(exc)))
-                return
+        def run() -> None:
+            found: list[tuple[Path, Path]] = []
+            errors: list[str] = []
 
-            self.ui_queue.put(("scan_done", source_folder, paths))
+            for folder in scan.folders:
+                try:
+                    for path in iter_pub_files(
+                        folder,
+                        scan.include_subfolders,
+                        on_error=report_skipped,
+                        should_stop=scan.cancelled.is_set,
+                    ):
+                        if scan.cancelled.is_set():
+                            return
 
-        threading.Thread(target=scan, daemon=True).start()
+                        # Resolved here because it can be slow on a network.
+                        path = path.resolve()
+
+                        if path.is_file():
+                            found.append((path, folder))
+                except CancelledError:
+                    return
+                except Exception as exc:
+                    errors.append(f"{folder}:\n{exc}")
+
+            self.ui_queue.put(("scan_done", scan, found, errors))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _end_scan(self) -> None:
+        self._scan = None
+        self.start_btn.configure(state=tk.NORMAL)
+        self.cancel_scan_btn.configure(state=tk.DISABLED)
+        self._update_retry_button()
+
+    def cancel_scan(self) -> None:
+        """Abandon the scan at once, even if the thread is stuck on a slow folder."""
+        if self._scan is None:
+            return
+
+        self._scan.cancelled.set()
+        self._end_scan()
+        self.status_text.set("Scan cancelled.")
+
+    def _finish_scan(self, scan: FolderScan, found: list[tuple[Path, Path]], errors: list[str]) -> None:
+        if scan is not self._scan:
+            return  # Cancelled after it had already finished.
+
+        self._end_scan()
+
+        if errors:
+            messagebox.showerror("Folder scan error", "Could not scan:\n\n" + "\n\n".join(errors))
+
+        if scan.bulk_output is not None:
+            self._finish_bulk_load(scan, found, failed=bool(errors))
+            return
+
+        added = scan.already_added + sum(self._add_checked_path(path, folder) for path, folder in found)
+        self.status_text.set(f"Added {added} file(s)." if added else "No new .pub files were added.")
 
     def add_paths(self, paths: list[str]) -> None:
         """Queue dropped or command-line paths: .pub files and folders."""
         if self.is_conversion_running():
             self.status_text.set("Can't add files while a conversion is running.")
+            return
+
+        if self._scan is not None:
+            self.status_text.set("Can't add files while a folder scan is running.")
             return
 
         added = 0
@@ -1110,20 +1214,15 @@ class PublisherPdfGui(tk.Tk):
             elif self.add_path(path, source_root=None):
                 added += 1
 
-        for folder in folders:
-            self._scan_folder(folder)
-
-        if added:
+        if folders:
+            self._start_scan(FolderScan(folders, self.include_subfolders.get(), already_added=added))
+        elif added:
             self.status_text.set(f"Added {added} file(s).")
-        elif not folders:
+        else:
             self.status_text.set("No new .pub files were added.")
 
     def remove_selected(self) -> None:
-        if self.is_conversion_running():
-            messagebox.showinfo(
-                "Conversion in progress",
-                "You cannot change the file list while conversion is running.",
-            )
+        if self._list_is_locked():
             return
 
         selected = list(self.tree.selection())
@@ -1139,13 +1238,13 @@ class PublisherPdfGui(tk.Tk):
         self.status_text.set(f"Removed {len(selected)} file(s).")
 
     def clear_files(self) -> None:
-        if self.is_conversion_running():
-            messagebox.showinfo(
-                "Conversion in progress",
-                "You cannot clear the file list while conversion is running.",
-            )
+        if self._list_is_locked():
             return
 
+        self._clear_list()
+        self.status_text.set("File list cleared.")
+
+    def _clear_list(self) -> None:
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -1154,8 +1253,7 @@ class PublisherPdfGui(tk.Tk):
         self.file_source_roots.clear()
         self._results.clear()
         self.report_btn.configure(state=tk.DISABLED)
-
-        self.status_text.set("File list cleared.")
+        self._update_retry_button()
 
     # -----------------------------------------------------------------------
     # Folder choosing
@@ -1185,17 +1283,14 @@ class PublisherPdfGui(tk.Tk):
     # Bulk folder conversion
     # -----------------------------------------------------------------------
 
-    def load_bulk_folder(self) -> bool:
+    def load_bulk_folder(self, convert_when_done: bool = False) -> None:
         """
         Load every .pub file from the chosen input folder and configure the app
-        to save PDFs into the chosen output folder.
+        to save PDFs into the chosen output folder. The folder is scanned in
+        the background; the current list is replaced only if that succeeds.
         """
-        if self.is_conversion_running():
-            messagebox.showinfo(
-                "Conversion in progress",
-                "You cannot load a bulk folder while conversion is running.",
-            )
-            return False
+        if self._list_is_locked():
+            return
 
         source_raw = self.bulk_source_folder.get().strip()
         output_raw = self.bulk_output_folder.get().strip()
@@ -1205,14 +1300,14 @@ class PublisherPdfGui(tk.Tk):
                 "Input folder required",
                 "Choose the folder containing your .pub files.",
             )
-            return False
+            return
 
         if not output_raw:
             messagebox.showerror(
                 "Output folder required",
                 "Choose the folder where PDFs should be saved.",
             )
-            return False
+            return
 
         try:
             source_folder = Path(source_raw).expanduser().resolve()
@@ -1222,14 +1317,14 @@ class PublisherPdfGui(tk.Tk):
                 "Folder error",
                 f"Could not read one of the selected folders:\n\n{exc}",
             )
-            return False
+            return
 
         if not source_folder.exists() or not source_folder.is_dir():
             messagebox.showerror(
                 "Invalid input folder",
                 "The selected input folder does not exist or is not a folder.",
             )
-            return False
+            return
 
         try:
             output_folder.mkdir(parents=True, exist_ok=True)
@@ -1238,7 +1333,7 @@ class PublisherPdfGui(tk.Tk):
                 "Output folder error",
                 f"Could not create the output folder:\n\n{exc}",
             )
-            return False
+            return
 
         if normalize_key(source_folder) == normalize_key(output_folder):
             answer = messagebox.askyesno(
@@ -1250,56 +1345,54 @@ class PublisherPdfGui(tk.Tk):
             )
 
             if not answer:
-                return False
+                return
 
-        self.clear_files()
-
-        added = 0
-
-        try:
-            for path in iter_pub_files(
-                source_folder,
+        self._start_scan(
+            FolderScan(
+                [source_folder],
                 self.include_subfolders.get(),
-                on_error=self._log_skipped_folder,
-            ):
-                if self.add_path(path, source_root=source_folder):
-                    added += 1
-        except Exception as exc:
-            messagebox.showerror(
-                "Folder scan error",
-                f"Could not scan the selected input folder:\n\n{exc}",
+                bulk_output=output_folder,
+                convert_when_done=convert_when_done,
             )
-            return False
+        )
 
-        if added == 0:
-            self.status_text.set("No .pub files found in the selected input folder.")
+    def _finish_bulk_load(self, scan: FolderScan, found: list[tuple[Path, Path]], failed: bool) -> None:
+        source_folder = scan.folders[0]
+
+        if failed:
+            self.status_text.set("Bulk folder not loaded. The file list is unchanged.")
+            return
+
+        if not found:
+            self.status_text.set("No .pub files found. The file list is unchanged.")
             messagebox.showinfo(
                 "No files found",
                 "No .pub files were found in the selected input folder.",
             )
-            return False
+            return
+
+        self._clear_list()
+        added = sum(self._add_checked_path(path, folder) for path, folder in found)
 
         self.output_mode.set("chosen_folder")
-        self.output_folder.set(str(output_folder))
+        self.output_folder.set(str(scan.bulk_output))
         self._sync_output_controls()
 
         self.status_text.set(f"Loaded {added} .pub file(s) for bulk conversion.")
         self.log_line("--- Bulk folder loaded ---")
         self.log_line(f"Input folder: {source_folder}")
-        self.log_line(f"Output folder: {output_folder}")
-        self.log_line(f"Include subfolders: {'ON' if self.include_subfolders.get() else 'OFF'}")
+        self.log_line(f"Output folder: {scan.bulk_output}")
+        self.log_line(f"Include subfolders: {'ON' if scan.include_subfolders else 'OFF'}")
         self.log_line(
             f"Preserve subfolder structure: "
             f"{'ON' if self.preserve_subfolders.get() else 'OFF'}"
         )
 
-        return True
+        if scan.convert_when_done:
+            self.start_conversion()
 
     def convert_bulk_folder_now(self) -> None:
-        loaded = self.load_bulk_folder()
-
-        if loaded:
-            self.start_conversion()
+        self.load_bulk_folder(convert_when_done=True)
 
     # -----------------------------------------------------------------------
     # Conversion settings
@@ -1380,7 +1473,7 @@ class PublisherPdfGui(tk.Tk):
     # -----------------------------------------------------------------------
 
     def start_conversion(self, files: list[Path] | None = None) -> None:
-        if self.worker and self.worker.is_alive():
+        if self.is_conversion_running() or self._scan is not None:
             return
 
         # Check up front that the chosen converter is available, so the user
@@ -1431,6 +1524,7 @@ class PublisherPdfGui(tk.Tk):
             self.ui_queue,
             self.cancel_event,
             self.pause_event,
+            record_path=output_record_path(),
         )
         self.worker.start()
         self.after(1000, self._tick_progress_info)
@@ -1585,15 +1679,7 @@ class PublisherPdfGui(tk.Tk):
                     self._record_result(*message[1:])
 
                 elif kind == "scan_done":
-                    folder, paths = message[1], message[2]
-                    name = folder.name or str(folder)
-                    added = sum(1 for path in paths if self.add_path(path, source_root=folder))
-                    self.status_text.set(
-                        f"Added {added} file(s) from {name}." if added else f"No new .pub files in {name}."
-                    )
-
-                elif kind == "scan_error":
-                    messagebox.showerror("Folder scan error", f"Could not scan {message[1]}:\n\n{message[2]}")
+                    self._finish_scan(*message[1:])
 
                 elif kind == "log":
                     self.log_line(message[1])

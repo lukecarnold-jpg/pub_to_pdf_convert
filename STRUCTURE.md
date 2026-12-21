@@ -55,6 +55,7 @@ main.py ──┬── gui.py ──┐
 | Outcomes | `STATUS_*` | Final status of each file |
 | Finding files | `iter_pub_files` | Folder scan; skips lock files and unreadable subfolders |
 | Output paths | `expected_pdf_path`, `target_pdf_path`, `make_unique_path` | Where a PDF goes, and how name clashes are resolved |
+| Skip existing | `OutputRecord` | Remembers which `.pub` each PDF came from |
 | Reports | `write_report`, `ReportWriter` | CSV written all at once (GUI) or row by row (CLI) |
 | Safe writing | `write_pdf_atomically`, `partial_pdf_path` | Export to a temporary file, then move it into place |
 | Publisher engine | `start_publisher_tracked`, `convert_with_app`, `convert_one_file` | COM automation of Microsoft Publisher |
@@ -71,7 +72,8 @@ main.py ──┬── gui.py ──┐
 2. It builds a `ConversionSettings` and starts a `ConversionWorker` thread.
 3. The worker calls `resolve_engine`, then for each file:
    1. waits while paused, and stops if cancelled;
-   2. with "skip existing" on, skips the file if its PDF is already there;
+   2. with "skip existing" on, skips the file if an earlier run already made
+      its PDF (`_find_existing_pdf`; when unsure, it converts);
    3. picks the output path with `target_pdf_path`;
    4. calls `convert_one_file_with_timeout`, which uses LibreOffice, a reused
       Publisher, or a fresh Publisher;
@@ -95,8 +97,9 @@ GUI drains on a timer (`_drain_ui_queue`) and the CLI reads in a loop (`run`).
 | `("fatal", message)` | The batch could not start |
 | `("done", succeeded, failed, cancelled)` | The batch ended |
 
-The GUI's folder scan uses the same queue, with two messages of its own:
-`("scan_done", folder, paths)` and `("scan_error", folder, message)`.
+The GUI's folder scans (`FolderScan`) use the same queue, with one message of
+their own: `("scan_done", scan, found, errors)`. Only one scan runs at a time,
+the list is locked meanwhile, and the result of a cancelled scan is ignored.
 
 Pause and Stop go the other way, as `threading.Event` objects given to the
 worker. COM objects belong to the thread that created them, so all calls to one
@@ -107,13 +110,14 @@ Publisher instance happen on one thread.
 | What | Where |
 |---|---|
 | Settings and log | `%LOCALAPPDATA%\pub_to_pdf_convert\` on Windows, `~/pub_to_pdf_convert/` elsewhere: `settings.json`, `log.txt`, `log.txt.old` |
+| Record of converted files | `converted.sqlite3` in the same folder |
 | LibreOffice profile | `pub_to_pdf_convert_libreoffice_profile_<pid>` in the system temp folder (not cleaned up automatically) |
 | Unfinished PDF | `~<name>.partial.pdf` beside the target; removed when the file finishes or fails |
 
 ## Tests
 
 Run everything with `python -m unittest discover -s tests`. No Publisher,
-LibreOffice or tkinter is needed.
+LibreOffice or tkinter is needed; the GUI tests are skipped without a display.
 
 | File | Covers |
 |---|---|
@@ -123,9 +127,10 @@ LibreOffice or tkinter is needed.
 | `test_libreoffice_integration.py` | A real LibreOffice; skipped if not installed |
 | `test_cli.py` | Command-line options, output and exit codes |
 | `test_app_settings.py` | Validation of saved settings |
+| `test_bulk_conversion.py` | "Skip existing", and bulk loading in the GUI |
 | `test_review_fixes.py` | Regressions from the December 2026 review |
 
-There are no automated tests for `gui.py`, and real Publisher conversions can
+Only bulk loading and folder scans are tested in `gui.py`, and real Publisher conversions can
 only be checked by hand on Windows.
 
 ## Where to make common changes
