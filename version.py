@@ -1,3 +1,3 @@
 """Application version, shown in the window title and by --version."""
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"

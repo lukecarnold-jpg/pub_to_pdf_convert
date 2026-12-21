@@ -184,10 +184,10 @@ Work on the `improve-build-script` branch (pull request #2).
   `requirements.txt`, and added Python 3.14 to the test matrix.
 - `a3d789c` — Added `STRUCTURE.md`, describing the code layout and conversion flow.
 
-## 2026-12-21 — Releases v1.2.0 to v1.3.0
+## 2026-12-21 — Releases v1.2.0 to v1.4.0
 
-The first published releases. v1.2.0 to v1.2.2 are pre-releases; v1.3.0 is the
-first full release.
+The first published releases. v1.3.0 is the first full release; the others are
+pre-releases.
 
 ### v1.2.0 (pre-release)
 
@@ -230,12 +230,13 @@ Both changes are from pull request #8.
 v1.3.0 was built as a pre-release and made a full release the same day, before
 any recorded test with real Publisher. Its release notes say so.
 
-### Since v1.3.0
+### v1.4.0 (pre-release)
 
-- "Skip existing" converts a `.pub` again if it has changed since its PDF was
+- `3a5162b` — "Skip existing" converts a `.pub` again if it has changed since its PDF was
   made. The record of converted files now also stores the size and modified time
   of both files. The old PDF is replaced only if the app made it and it hasn't
-  been touched since; otherwise the new one gets a numbered name.
+  been touched since; otherwise the new one gets a numbered name (pull request
+  #11).
 
 ### Still to check on Windows with real Publisher
 
