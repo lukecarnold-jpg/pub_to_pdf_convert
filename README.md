@@ -191,6 +191,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 - `pub_to_pdf_convert.spec` — PyInstaller build configuration.
 - `tests/` — unit tests for the conversion logic, worker and settings, runnable on any OS without Publisher or tkinter (`python -m unittest discover -s tests`).
 - `.github/workflows/tests.yml` — CI workflow that runs the test suite on every push and pull request.
+- `STRUCTURE.md` — how the code is organized and how a conversion flows through it.
 - `DEV_HISTORY.md` — a chronological record of the project's development history.
 
 ## License

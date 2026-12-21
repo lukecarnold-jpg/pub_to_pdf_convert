@@ -148,6 +148,47 @@ Work on the `review-improvements` branch following a full project review.
   and safe-write behavior. A new CI job tests it against a real
   LibreOffice.
 
+- `07aca64` — Hardened `build_exe.bat`: it stops on failed installs, checks the
+  Python version and optional packages, runs the tests before building, and
+  confirms the EXE exists afterwards. `.gitattributes` keeps `.bat` files CRLF.
+
+## 2026-12-21 — License and second review
+
+Work on the `improve-build-script` branch (pull request #2).
+
+- `82c7d4b` — Added the MIT License.
+- `bf71100` — Fixes and features from the review:
+  - A timeout or Stop could force-close a Publisher window the user had opened
+    themselves. Only processes that appear while the app is starting its own
+    Publisher are now candidates (`start_publisher_tracked()`).
+  - `Document.Close` was called with an argument, but Microsoft documents
+    none. It is now called without one, and a reused Publisher is restarted if
+    a document won't close.
+  - Re-running a batch with overwrite on no longer adds another numbered copy
+    each time when two files share a name.
+  - The CLI returns a failing exit code for unreadable inputs or an unwritable
+    report, writes the report row by row (`ReportWriter`), and saves
+    tracebacks to the log file.
+  - Added "skip existing" (`--skip-existing` and a GUI checkbox) for re-running
+    an archive.
+  - Stopping a retry keeps the remaining files marked Failed, so they can be
+    retried again.
+  - **Add folder** and drag and drop scan in the background. Bulk loading still
+    scans on the UI thread.
+  - Each running copy of the app uses its own LibreOffice profile, and a
+    failure to disable macros is logged.
+  - Double-clicking a column header no longer opens a PDF, and the GUI rejects
+    timeouts over an hour.
+  - Added `tests/test_review_fixes.py`.
+- `62533a2` — Updated the README, limited `pywin32` to Windows in
+  `requirements.txt`, and added Python 3.14 to the test matrix.
+- Added `STRUCTURE.md`, describing the code layout and conversion flow.
+
+**Still to check on Windows with real Publisher:** the process tracking, the
+`Close` change, and reuse mode. Microsoft's reference says `Open` works only in
+a new Publisher instance, and that closing the active publication in the
+current instance causes an error, so reuse mode may not work as intended.
+
 ## Notable design decisions
 
 A few choices recur throughout the history above and are worth calling out
@@ -155,7 +196,7 @@ for future contributors:
 
 - **Late-bound COM, no generated type library.** Publisher is automated via
   `win32com.client.DispatchEx("Publisher.Application")` with hard-coded
-  constants (see the `PB_*` constants near the top of `main.py`) rather than
+  constants (see the `PB_*` constants near the top of `converter.py`) rather than
   `makepy`-generated bindings, so the app doesn't depend on a matching
   Publisher type library being registered on the target machine.
 - **One Publisher process per file, by default.** `convert_one_file()`
@@ -163,7 +204,7 @@ for future contributors:
   `.pub` file. This is slower but contains COM/document corruption to a
   single file instead of risking the rest of the batch. Reusing one
   instance (`PublisherSession`) is opt-in, and even then the instance is
-  discarded after any failure.
+  discarded after any failure, or if a document won't close.
 - **Never write the target PDF directly.** Every engine exports to a
   temporary file beside the target and only an `os.replace()` of a
   complete, non-empty PDF touches the real path.
