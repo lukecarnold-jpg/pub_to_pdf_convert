@@ -258,6 +258,37 @@ class GuiFolderScanTests(TempFolderTestCase):
                     self.wait_until(lambda: self.app.worker is None)
                 self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.rglob("*.pdf")), expected)
 
+    def test_convert_leaves_out_files_already_done(self):
+        statuses = {name: self.make_pub(f"{name}.pub") for name in ("Done", "Failed", "Skipped", "Ready")}
+        self.app.clear_files()
+        for status, path in statuses.items():
+            self.app.add_path(path)
+            self.app.tree.set(converter.normalize_key(path), "status", status)
+
+        def converted(answer=None, **kwargs):
+            """The files a click on Convert would hand to the worker."""
+            self.boxes.askyesno.reset_mock()
+            self.boxes.askyesno.return_value = answer
+            with mock.patch.object(gui, "resolve_engine"), mock.patch.object(gui, "ConversionWorker") as worker:
+                worker.return_value.is_alive.return_value = False
+                self.app.start_conversion(**kwargs)
+                self.app._finish_ui()
+            return worker.call_args.args[0] if worker.called else None
+
+        self.assertEqual(converted(), [statuses["Failed"], statuses["Skipped"], statuses["Ready"]])
+        self.boxes.askyesno.assert_not_called()
+        done_key = converter.normalize_key(statuses["Done"])
+        self.assertEqual(self.app.tree.set(done_key, "status"), "Done")
+
+        # Retry passes its own files, and is not filtered.
+        self.assertEqual(converted(files=[statuses["Done"]]), [statuses["Done"]])
+
+        for path in statuses.values():
+            self.app.tree.set(converter.normalize_key(path), "status", "Done")
+        self.assertIsNone(converted(answer=False))
+        self.assertEqual(self.app.tree.set(done_key, "status"), "Done")
+        self.assertEqual(converted(answer=True), list(statuses.values()))
+
     def test_structure_option_only_applies_to_an_output_folder(self):
         for mode, state in (("same_folder", "disabled"), ("chosen_folder", "normal")):
             self.app.output_mode.set(mode)

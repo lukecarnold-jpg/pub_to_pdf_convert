@@ -695,6 +695,10 @@ class PublisherPdfGui(tk.Tk):
             command=self.start_conversion,
         )
         self.start_btn.pack(side=tk.LEFT, padx=(0, 6))
+        ToolTip(
+            self.start_btn,
+            "Convert the files not yet marked Done. If they are all done, you can choose to convert them again.",
+        )
 
         self.pause_btn = ttk.Button(
             action_row,
@@ -1319,6 +1323,20 @@ class PublisherPdfGui(tk.Tk):
         if settings is None:
             return
 
+        already_done = 0
+
+        if files is None:
+            remaining = self._files_not_done()
+
+            if remaining:
+                already_done = len(files_to_convert) - len(remaining)
+                files_to_convert = remaining
+            elif not messagebox.askyesno(
+                "Already converted",
+                "Every file in the list has already been converted.\n\nConvert them all again?",
+            ):
+                return
+
         for path in files_to_convert:
             key = normalize_key(path)
 
@@ -1341,6 +1359,9 @@ class PublisherPdfGui(tk.Tk):
         self.status_text.set("Converting...")
         self.log_line("--- Conversion started ---")
 
+        if already_done:
+            self.log_line(f"Leaving out {already_done} file(s) already marked {STATUS_DONE}.")
+
         self.worker = ConversionWorker(
             files_to_convert,
             dict(self.file_source_roots),
@@ -1352,6 +1373,14 @@ class PublisherPdfGui(tk.Tk):
         )
         self.worker.start()
         self.after(1000, self._tick_progress_info)
+
+    def _files_not_done(self) -> list[Path]:
+        """Files in the list that this session hasn't converted yet."""
+        return [
+            path
+            for path in self.files
+            if self.tree.set(normalize_key(path), "status") != STATUS_DONE
+        ]
 
     def retry_failed(self) -> None:
         if self.is_conversion_running():

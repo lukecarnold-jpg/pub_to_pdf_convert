@@ -207,6 +207,8 @@ On the `merge-file-sections` branch, the "Manual file selection" and "Bulk folde
 conversion" sections became one **Files to convert** section. **Add folder** now
 covers bulk loading, and "Keep subfolder structure" moved beside the output
 folder. "Load and convert now" and the separate bulk folder boxes were removed.
+**Convert to PDF** now leaves out files already marked Done, since adding a folder
+no longer replaces the list.
 
 **Still to check on Windows with real Publisher:** the process tracking, the
 `Close` change, and reuse mode. Microsoft's reference says `Open` works only in

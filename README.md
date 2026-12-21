@@ -80,7 +80,7 @@ python main.py
    - In an output folder. **Keep subfolder structure** recreates the subfolders of each folder you added; turn it off to put every PDF directly in the output folder.
 3. Select desired output options (converter, quality, print style, PDF/A, etc.).
 4. Check **Open folder when finished** if you want to automatically view the results.
-5. Click **Convert to PDF** to start. This converts every file in the list, so use **Clear list** before starting a different batch. You can Pause/Resume or Stop the conversion at any time.
+5. Click **Convert to PDF** to start. Files already marked **Done** are left out, so you can add more and click it again. If every file is done, the app offers to convert them all again, for example with different options. You can Pause/Resume or Stop the conversion at any time.
 6. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
 
 ### Command line
