@@ -340,23 +340,33 @@ class PublisherPdfGui(tk.Tk):
             apply_sv_ttk_theme("dark" if is_windows_dark_mode() else "light")
 
         self._apply_theme_colors()
-        self._fit_width_to_content()
+        self._fit_to_content()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._drain_ui_queue)
 
         self.log_line(f"--- Application started (v{APP_VERSION}) ---")
 
-    def _fit_width_to_content(self) -> None:
+    def _fit_to_content(self) -> None:
         """
-        Open wide enough to show every option. How much that takes depends on
-        the theme, fonts and display scaling, so measure it. Never wider than
-        the screen.
+        Open large enough to show everything. How much that takes depends on
+        the theme, fonts and display scaling, so measure it, but never ask for
+        more than the screen has.
         """
         self.update_idletasks()
-        width = min(max(1100, self.winfo_reqwidth()), self.winfo_screenwidth())
-        self.minsize(width, 800)
-        self.geometry(f"{width}x800")
+        screen_width = self.winfo_screenwidth()
+        # Leave room for the title bar and the taskbar (or menu bar and Dock).
+        screen_height = self.winfo_screenheight() - 120
+
+        min_width = min(max(1100, self.winfo_reqwidth()), screen_width)
+        min_height = min(self.winfo_reqheight(), screen_height)
+        # Open a little taller than the minimum where there is room, for a
+        # longer file list and log.
+        height = min(max(min_height, 900), screen_height)
+
+        self.minsize(min_width, min_height)
+        # Near the top of the screen, so the bottom isn't pushed off it.
+        self.geometry(f"{min_width}x{height}+{(screen_width - min_width) // 2}+30")
 
     def _apply_theme_colors(self) -> None:
         """Recolor the plain tk widgets that ttk themes don't style themselves."""
@@ -392,8 +402,14 @@ class PublisherPdfGui(tk.Tk):
         root = ttk.Frame(self, padding=16)
         root.pack(fill=tk.BOTH, expand=True)
 
+        # Only the file list (row 2) and the log (row 6) stretch and shrink, so
+        # the options, buttons and progress stay visible on a small screen.
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(2, weight=1, minsize=110)
+        root.rowconfigure(6, weight=1)
+
         manual_frame = ttk.LabelFrame(root, text="Manual file selection", padding=12)
-        manual_frame.pack(fill=tk.X, padx=(0, 0), pady=(0, 10))
+        manual_frame.grid(row=0, sticky="ew", pady=(0, 10))
 
         manual_row = ttk.Frame(manual_frame)
         manual_row.pack(fill=tk.X)
@@ -431,7 +447,7 @@ class PublisherPdfGui(tk.Tk):
         ).pack(side=tk.LEFT, padx=(0, 0))
 
         bulk_frame = ttk.LabelFrame(root, text="Bulk folder conversion", padding=12)
-        bulk_frame.pack(fill=tk.X, pady=(0, 10))
+        bulk_frame.grid(row=1, sticky="ew", pady=(0, 10))
 
         bulk_input_row = ttk.Frame(bulk_frame)
         bulk_input_row.pack(fill=tk.X)
@@ -514,7 +530,7 @@ class PublisherPdfGui(tk.Tk):
         ToolTip(self.cancel_scan_btn, "Stop looking for files. The current list is kept.")
 
         list_frame = ttk.LabelFrame(root, text="Files to convert", padding=8)
-        list_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        list_frame.grid(row=2, sticky="nsew", pady=(0, 10))
 
         tree_frame = ttk.Frame(list_frame)
         tree_frame.pack(fill=tk.BOTH, expand=True)
@@ -523,7 +539,7 @@ class PublisherPdfGui(tk.Tk):
             tree_frame,
             columns=("file", "folder", "status", "output"),
             show="headings",
-            height=12,
+            height=6,  # rows it needs at least; it grows with the window
         )
 
         self.tree.heading(
@@ -573,7 +589,7 @@ class PublisherPdfGui(tk.Tk):
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
         options = ttk.LabelFrame(root, text="PDF output options", padding=12)
-        options.pack(fill=tk.X, pady=(0, 10))
+        options.grid(row=3, sticky="ew", pady=(0, 10))
 
         output_row = ttk.Frame(options)
         output_row.pack(fill=tk.X)
@@ -737,7 +753,7 @@ class PublisherPdfGui(tk.Tk):
         ToolTip(pdfa_chk, "Create a PDF/A compliant document suitable for long-term archiving.")
 
         action_row = ttk.Frame(root)
-        action_row.pack(fill=tk.X, pady=(0, 8))
+        action_row.grid(row=4, sticky="ew", pady=(0, 8))
 
         self.start_btn = ttk.Button(
             action_row,
@@ -807,7 +823,7 @@ class PublisherPdfGui(tk.Tk):
             ).pack(side=tk.RIGHT, padx=(0, 0))
 
         progress_frame = ttk.Frame(root)
-        progress_frame.pack(fill=tk.X, pady=(0, 10))
+        progress_frame.grid(row=5, sticky="ew", pady=(0, 10))
 
         self.progress = ttk.Progressbar(
             progress_frame,
@@ -824,11 +840,11 @@ class PublisherPdfGui(tk.Tk):
         ).pack(side=tk.RIGHT, padx=(10, 0))
 
         log_frame = ttk.LabelFrame(root, text="Log", padding=8)
-        log_frame.pack(fill=tk.BOTH, expand=True)
+        log_frame.grid(row=6, sticky="nsew")
 
         self.log = tk.Text(
             log_frame,
-            height=10,
+            height=6,  # lines it needs at least; it grows with the window
             wrap=tk.WORD,
             font=("Consolas", 9),
             state=tk.DISABLED,
