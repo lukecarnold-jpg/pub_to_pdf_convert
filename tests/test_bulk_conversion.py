@@ -7,7 +7,9 @@ The GUI tests are skipped where tkinter or a display isn't available.
 
 import faulthandler
 import logging
+import os
 import queue
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -46,7 +48,7 @@ class SkipExistingTests(TempFolderTestCase):
         self.out.mkdir()
         self.record_path = self.root / "record.sqlite3"
 
-    def run_batch(self, *files, failing=(), overwrite=False, record=True):
+    def run_batch(self, *files, failing=(), overwrite=False, record=True, contents=False):
         """Convert into one flat folder; returns {source: status}. Each PDF holds its source's path."""
         settings = converter.ConversionSettings(
             output_mode="chosen_folder", output_folder=self.out, overwrite_existing=overwrite,
@@ -57,7 +59,7 @@ class SkipExistingTests(TempFolderTestCase):
         def convert(source, target, *_args, **_kwargs):
             if source in failing:
                 raise RuntimeError("boom")
-            target.write_text(str(source), encoding="utf-8")
+            target.write_text(source.read_text(encoding="utf-8") if contents else str(source), encoding="utf-8")
 
         events = queue.Queue()
         with mock.patch.object(converter, "resolve_engine", return_value=converter.ENGINE_LIBREOFFICE), \
@@ -116,6 +118,73 @@ class SkipExistingTests(TempFolderTestCase):
         self.run_batch(b, overwrite=True)
 
         self.assertEqual(self.run_batch(a, b), {a: "Done", b: "Skipped"})
+
+    def edit(self, path, text, seconds_later=60):
+        """Change a file, with a modified time clearly after the original."""
+        path.write_text(text, encoding="utf-8")
+        later = time.time() + seconds_later
+        os.utime(path, (later, later))
+
+    def pdf_contents(self):
+        return {p.name: p.read_text(encoding="utf-8") for p in self.out.glob("*.pdf")}
+
+    def test_changed_file_replaces_its_own_pdf_once(self):
+        a, b = self.make_pub("a/x.pub"), self.make_pub("b/x.pub")
+        self.run_batch(a, b, contents=True)
+        self.edit(b, "b, second version")
+
+        self.assertEqual(self.run_batch(a, b, contents=True), {a: "Skipped", b: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "a/x.pub", "x (2).pdf": "b, second version"})
+        self.assertEqual(self.run_batch(a, b, contents=True), {a: "Skipped", b: "Skipped"})
+
+    def test_restoring_an_older_version_counts_as_a_change(self):
+        a = self.make_pub("a/x.pub")
+        self.run_batch(a, contents=True)
+        self.edit(a, "older version", seconds_later=-86400)
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "older version"})
+
+    def test_failed_reconversion_keeps_the_old_pdf_and_is_tried_again(self):
+        a = self.make_pub("a/x.pub")
+        self.run_batch(a, contents=True)
+        self.edit(a, "second version")
+        self.assertEqual(self.run_batch(a, failing=[a], contents=True), {a: "Failed"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "a/x.pub"})
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "second version"})
+
+    def test_pdf_edited_by_the_user_is_never_replaced(self):
+        a = self.make_pub("a/x.pub")
+        self.run_batch(a, contents=True)
+        self.edit(self.out / "x.pdf", "with my notes")
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Skipped"})
+
+        self.edit(a, "second version")
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "with my notes", "x (2).pdf": "second version"})
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Skipped"})
+
+    def test_unrecorded_older_pdf_is_kept_beside_the_new_one(self):
+        a = self.make_pub("a/x.pub")
+        (self.out / "x.pdf").write_text("from elsewhere", encoding="utf-8")
+        self.edit(a, "newer")
+        self.assertEqual(self.run_batch(a, contents=True), {a: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "from elsewhere", "x (2).pdf": "newer"})
+
+    def test_record_from_v1_3_0_still_works(self):
+        a, b = self.make_pub("a/x.pub"), self.make_pub("b/x.pub")
+        db = sqlite3.connect(self.record_path)
+        db.execute("CREATE TABLE outputs (pdf TEXT PRIMARY KEY, source TEXT NOT NULL)")
+        for name, source in (("x.pdf", a), ("x (2).pdf", b)):
+            (self.out / name).write_text("old", encoding="utf-8")
+            db.execute("INSERT INTO outputs VALUES (?, ?)", (converter.normalize_key(self.out / name), converter.normalize_key(source)))
+        db.commit()
+        db.close()
+
+        self.assertEqual(self.run_batch(a, b, contents=True), {a: "Skipped", b: "Skipped"})
+        self.edit(b, "second version")
+        self.assertEqual(self.run_batch(a, b, contents=True), {a: "Skipped", b: "Done"})
+        self.assertEqual(self.pdf_contents(), {"x.pdf": "old", "x (2).pdf": "old", "x (3).pdf": "second version"})
 
     def test_deleted_pdf_is_converted_again(self):
         a = self.make_pub("a/x.pub")

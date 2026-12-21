@@ -663,12 +663,13 @@ class PublisherPdfGui(tk.Tk):
 
         skip_chk = ttk.Checkbutton(
             checks,
-            text="Skip files that already have a PDF",
+            text="Skip files with an up-to-date PDF",
             variable=self.skip_existing,
             command=self._on_skip_toggled,
         )
         skip_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(skip_chk, "Leave alone any file whose PDF already exists. Useful for re-running an archive.")
+        ToolTip(skip_chk, "Leave alone any file whose PDF already exists, unless the file has changed since. "
+            "Useful for re-running an archive.")
 
         incl_props_chk = ttk.Checkbutton(
             checks,
@@ -1276,7 +1277,7 @@ class PublisherPdfGui(tk.Tk):
         if self.overwrite_existing.get() and self.skip_existing.get():
             messagebox.showerror(
                 "Conflicting options",
-                "Choose either Overwrite existing PDFs or Skip files that already have a PDF, not both.",
+                "Choose either Overwrite existing PDFs or Skip files with an up-to-date PDF, not both.",
             )
             return None
 

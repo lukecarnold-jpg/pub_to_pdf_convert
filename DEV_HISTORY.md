@@ -230,6 +230,13 @@ Both changes are from pull request #8.
 v1.3.0 was built as a pre-release and made a full release the same day, before
 any recorded test with real Publisher. Its release notes say so.
 
+### Since v1.3.0
+
+- "Skip existing" converts a `.pub` again if it has changed since its PDF was
+  made. The record of converted files now also stores the size and modified time
+  of both files. The old PDF is replaced only if the app made it and it hasn't
+  been touched since; otherwise the new one gets a numbered name.
+
 ### Still to check on Windows with real Publisher
 
 - The process tracking and the `Close` change.

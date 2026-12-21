@@ -95,8 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-existing",
         action="store_true",
-        help="leave alone any file whose PDF already exists (useful for re-running "
-        "an archive; cannot be combined with --overwrite)",
+        help="leave alone any file whose PDF already exists and is up to date; files "
+        "changed since are converted again (useful for re-running an archive; "
+        "cannot be combined with --overwrite)",
     )
     parser.add_argument(
         "--intent",
