@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import gc
+import logging
 import os
 import queue
 import shutil
@@ -25,6 +26,8 @@ import traceback
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
+
+logger = logging.getLogger("pub_to_pdf_convert")
 
 try:
     import pythoncom
@@ -115,6 +118,13 @@ class ConversionSettings:
     # "publisher", "libreoffice", or "auto" (Publisher if installed, else
     # LibreOffice). The worker resolves "auto" before converting.
     engine: str = "publisher"
+    # Leave alone files whose PDF already exists, instead of writing a
+    # numbered copy. Cannot be combined with overwrite_existing.
+    skip_existing: bool = False
+
+    def __post_init__(self) -> None:
+        if self.skip_existing and self.overwrite_existing:
+            raise ValueError("overwrite_existing and skip_existing cannot both be set.")
 
 
 # Final per-file outcomes, as reported in "result" events and reports.
@@ -122,6 +132,7 @@ STATUS_DONE = "Done"
 STATUS_FAILED = "Failed"
 STATUS_TIMED_OUT = "Timed out"
 STATUS_CANCELLED = "Cancelled"
+STATUS_SKIPPED = "Skipped"
 
 
 class CancelledError(Exception):
@@ -228,31 +239,53 @@ def write_report(path: Path, rows: list[dict[str, str]]) -> None:
         writer.writerows(rows)
 
 
-def make_unique_path(path: Path, used_output_keys: set[str]) -> Path:
+class ReportWriter:
+    """
+    Writes the CSV report one row at a time, so a long run that is stopped
+    or crashes still leaves a report of everything it finished.
+    """
+
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = open(path, "w", newline="", encoding="utf-8-sig")
+        self._writer = csv.DictWriter(self._handle, fieldnames=REPORT_FIELDS)
+        self._writer.writeheader()
+        self._handle.flush()
+
+    def add(self, row: dict[str, str]) -> None:
+        self._writer.writerow(row)
+        self._handle.flush()
+
+    def close(self) -> None:
+        self._handle.close()
+
+
+def make_unique_path(path: Path, used_output_keys: set[str], check_disk: bool = True) -> Path:
     """
     Return a unique path.
 
     If example.pdf already exists, this returns example (2).pdf,
-    example (3).pdf, and so on.
+    example (3).pdf, and so on. With check_disk=False, only names already
+    produced in this run count as taken (used when overwriting, so that
+    re-running a batch replaces its own earlier output).
     """
     candidate = path
     counter = 2
 
-    while candidate.exists() or normalize_key(candidate) in used_output_keys:
+    while (check_disk and candidate.exists()) or normalize_key(candidate) in used_output_keys:
         candidate = path.with_name(f"{path.stem} ({counter}){path.suffix}")
         counter += 1
 
     return candidate
 
 
-def target_pdf_path(
+def expected_pdf_path(
     source_pub: Path,
     settings: ConversionSettings,
-    used_output_keys: set[str],
     source_root: Path | None = None,
 ) -> Path:
     """
-    Decide where the PDF should be written.
+    The PDF path a .pub file maps to, before any renaming to avoid clashes.
 
     Supports:
       1. Saving beside each .pub file.
@@ -276,6 +309,18 @@ def target_pdf_path(
         else:
             base = settings.output_folder / f"{source_pub.stem}.pdf"
 
+    return base
+
+
+def target_pdf_path(
+    source_pub: Path,
+    settings: ConversionSettings,
+    used_output_keys: set[str],
+    source_root: Path | None = None,
+) -> Path:
+    """Decide where the PDF should be written, avoiding clashes."""
+    base = expected_pdf_path(source_pub, settings, source_root)
+
     # Even if overwriting is enabled, never overwrite another output created
     # earlier in this same conversion run.
     already_used_this_run = normalize_key(base) in used_output_keys
@@ -283,7 +328,7 @@ def target_pdf_path(
     if settings.overwrite_existing and not already_used_this_run:
         return base
 
-    return make_unique_path(base, used_output_keys)
+    return make_unique_path(base, used_output_keys, check_disk=not settings.overwrite_existing)
 
 
 def format_exception(exc: BaseException) -> str:
@@ -315,16 +360,18 @@ def format_exception(exc: BaseException) -> str:
     return str(exc) or repr(exc)
 
 
-def try_set(obj, attr: str, value) -> None:
+def try_set(obj, attr: str, value) -> bool:
     """
-    Safely set a COM property when it exists.
+    Safely set a COM property when it exists. Returns False if it could not
+    be set.
 
     Publisher versions differ, so missing properties are ignored.
     """
     try:
         setattr(obj, attr, value)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def open_publisher_document(app, source_pub: Path):
@@ -347,19 +394,20 @@ def open_publisher_document(app, source_pub: Path):
     return doc
 
 
-def close_publisher_document(doc) -> None:
+def close_publisher_document(doc) -> bool:
     """
-    Close a Publisher document without saving changes.
+    Close a Publisher document. Returns False if Publisher refused, so a
+    reused instance can be recycled before the next file.
+
+    Document.Close takes no arguments. Documents are opened read-only, so
+    there are no unsaved changes to discard.
     """
     try:
-        doc.Close(PB_DO_NOT_SAVE_CHANGES)
-    except TypeError:
-        try:
-            doc.Close()
-        except Exception:
-            pass
+        doc.Close()
+        return True
     except Exception:
-        pass
+        logger.warning("Publisher did not close the document cleanly.", exc_info=True)
+        return False
 
 
 def export_document_to_pdf(
@@ -496,7 +544,11 @@ def start_publisher(settings: ConversionSettings):
 
     app = DispatchEx("Publisher.Application")
 
-    try_set(app, "AutomationSecurity", MSO_AUTOMATION_SECURITY_FORCE_DISABLE)
+    if not try_set(app, "AutomationSecurity", MSO_AUTOMATION_SECURITY_FORCE_DISABLE):
+        logger.warning(
+            "Could not turn off automatic macros (AutomationSecurity) in this "
+            "Publisher version. Conversion continues."
+        )
     try_set(app, "ScreenUpdating", False)
     try_set(app, "DisplayAlerts", False)
     try_set(app, "Visible", bool(settings.show_publisher_window))
@@ -519,9 +571,13 @@ def convert_with_app(
     source_pub: Path,
     target_pdf: Path,
     settings: ConversionSettings,
-) -> None:
-    """Convert one .pub file using an already-running Publisher instance."""
+) -> bool:
+    """
+    Convert one .pub file using an already-running Publisher instance.
+    Returns whether the document closed cleanly.
+    """
     doc = None
+    closed = True
 
     try:
         doc = open_publisher_document(app, source_pub)
@@ -538,13 +594,29 @@ def convert_with_app(
 
     finally:
         if doc is not None:
-            close_publisher_document(doc)
+            closed = close_publisher_document(doc)
+
+    return closed
+
+
+def start_publisher_tracked(settings: ConversionSettings):
+    """
+    Start Publisher and return (app, pids of the process(es) it started).
+
+    The process list is read immediately before and after starting, so only
+    processes that appeared in between are counted. That keeps a Publisher
+    the user opened themselves out of the set that a timeout may force-close.
+    """
+    before = _list_publisher_pids()
+    app = start_publisher(settings)
+    return app, _list_publisher_pids() - before
 
 
 def convert_one_file(
     source_pub: Path,
     target_pdf: Path,
     settings: ConversionSettings,
+    on_started: Callable[[set[int]], None] | None = None,
 ) -> None:
     """
     Convert one .pub file to one .pdf file.
@@ -557,7 +629,11 @@ def convert_one_file(
     app = None
 
     try:
-        app = start_publisher(settings)
+        app, pids = start_publisher_tracked(settings)
+
+        if on_started is not None:
+            on_started(pids)
+
         convert_with_app(app, source_pub, target_pdf, settings)
 
     finally:
@@ -662,13 +738,17 @@ class _SessionThread(threading.Thread):
                     if app is None or converted >= self.restart_every:
                         quit_publisher(app)
                         app = None
-                        pids_before = _list_publisher_pids()
-                        app = start_publisher(job.settings)
-                        self.pids = _list_publisher_pids() - pids_before
+                        app, self.pids = start_publisher_tracked(job.settings)
                         converted = 0
 
-                    convert_with_app(app, job.source_pub, job.target_pdf, job.settings)
+                    closed = convert_with_app(app, job.source_pub, job.target_pdf, job.settings)
                     converted += 1
+
+                    if not closed:
+                        # The document is still open in this instance, so the
+                        # next file would be opened into a dirty state.
+                        quit_publisher(app)
+                        app = None
 
                 except BaseException:
                     job.exc_info = sys.exc_info()
@@ -845,7 +925,8 @@ def _libreoffice_profile_uri() -> str:
     hands its work to any LibreOffice window the user already has open and
     exits without converting anything.
     """
-    profile = Path(tempfile.gettempdir()) / "pub_to_pdf_convert_libreoffice_profile"
+    # Per process, so two copies of the app (or CLI runs) never share a profile.
+    profile = Path(tempfile.gettempdir()) / f"pub_to_pdf_convert_libreoffice_profile_{os.getpid()}"
     return profile.as_uri()
 
 
@@ -999,8 +1080,7 @@ def convert_one_file_with_timeout(
             return job.exc_info
 
     else:
-        pids_before = _list_publisher_pids()
-        result: dict[str, object] = {}
+        result: dict[str, object] = {"pids": set()}
         done = threading.Event()
 
         def _run() -> None:
@@ -1008,7 +1088,12 @@ def convert_one_file_with_timeout(
                 pythoncom.CoInitialize()
 
             try:
-                convert_one_file(source_pub, target_pdf, settings)
+                convert_one_file(
+                    source_pub,
+                    target_pdf,
+                    settings,
+                    on_started=lambda pids: result.__setitem__("pids", pids),
+                )
             except BaseException:
                 result["exc_info"] = sys.exc_info()
             finally:
@@ -1019,12 +1104,12 @@ def convert_one_file_with_timeout(
         threading.Thread(target=_run, daemon=True).start()
 
         def kill_stuck_publisher() -> set[int]:
-            newly_started = _list_publisher_pids() - pids_before
+            started = set(result.get("pids", set()))
 
-            for pid in newly_started:
+            for pid in started:
                 _force_kill_process(pid)
 
-            return newly_started
+            return started
 
         def outcome():
             return result.get("exc_info")
@@ -1139,6 +1224,15 @@ class ConversionWorker(threading.Thread):
 
                 try:
                     source_root = self.source_roots.get(normalize_key(source_pub))
+
+                    if self.settings.skip_existing:
+                        existing = expected_pdf_path(source_pub, self.settings, source_root)
+
+                        if existing.exists():
+                            self._report(source_pub, STATUS_SKIPPED, existing)
+                            self.emit("log", f"  SKIPPED (PDF already exists): {source_pub}")
+                            continue
+
                     target_pdf = target_pdf_path(
                         source_pub,
                         self.settings,

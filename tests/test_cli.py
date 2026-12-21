@@ -85,7 +85,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)  # bad.pub fails
         self.assertTrue((self.root / "out" / "good.pdf").exists())
         self.assertTrue((self.root / "out" / "nested" / "also_good.pdf").exists())
-        self.assertIn("Finished: 2 succeeded, 1 failed.", out)
+        self.assertIn("Finished: 2 succeeded, 1 failed, 0 skipped.", out)
 
         with open(report, encoding="utf-8-sig", newline="") as handle:
             rows = {Path(r["source"]).name: r for r in csv.DictReader(handle)}
