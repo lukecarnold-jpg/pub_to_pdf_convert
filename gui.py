@@ -262,9 +262,6 @@ class FolderScan:
 
     folders: list[Path]
     include_subfolders: bool
-    # For a bulk load: where the PDFs go. None when just adding folders.
-    bulk_output: Path | None = None
-    convert_when_done: bool = False
     # Files already added directly, e.g. dropped together with the folders.
     already_added: int = 0
     cancelled: threading.Event = field(default_factory=threading.Event)
@@ -313,8 +310,8 @@ class PublisherPdfGui(tk.Tk):
         self.engine_label = tk.StringVar(value=next(iter(ENGINE_CHOICES)))
         self.print_style_label = tk.StringVar(value="One page per sheet")
 
-        self.bulk_source_folder = tk.StringVar(value="")
-        self.bulk_output_folder = tk.StringVar(value="")
+        # Where "Add folder" opens.
+        self.last_source_folder = tk.StringVar(value="")
         self.preserve_subfolders = tk.BooleanVar(value=True)
         self._ttkbootstrap_style = None
         self._ttkbootstrap_themes = ["darkly", "flatly", "litera", "minty", "solar", "superhero"]
@@ -402,126 +399,34 @@ class PublisherPdfGui(tk.Tk):
         root = ttk.Frame(self, padding=16)
         root.pack(fill=tk.BOTH, expand=True)
 
-        # Only the file list (row 2) and the log (row 6) stretch and shrink, so
+        # Only the file list (row 0) and the log (row 4) stretch and shrink, so
         # the options, buttons and progress stay visible on a small screen.
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(2, weight=1, minsize=110)
-        root.rowconfigure(6, weight=1)
+        root.rowconfigure(0, weight=1, minsize=160)
+        root.rowconfigure(4, weight=1)
 
-        manual_frame = ttk.LabelFrame(root, text="Manual file selection", padding=12)
-        manual_frame.grid(row=0, sticky="ew", pady=(0, 10))
+        list_frame = ttk.LabelFrame(root, text="Files to convert", padding=12)
+        list_frame.grid(row=0, sticky="nsew", pady=(0, 10))
 
-        manual_row = ttk.Frame(manual_frame)
-        manual_row.pack(fill=tk.X)
+        files_row = ttk.Frame(list_frame)
+        files_row.pack(fill=tk.X, pady=(0, 8))
 
         ttk.Button(
-            manual_row,
+            files_row,
             text="Add .pub files",
             command=self.add_files,
         ).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Button(
-            manual_row,
+        add_folder_btn = ttk.Button(
+            files_row,
             text="Add folder",
             command=self.add_folder,
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        incl_sub_chk = ttk.Checkbutton(
-            manual_row,
-            text="Include subfolders",
-            variable=self.include_subfolders,
         )
-        incl_sub_chk.pack(side=tk.LEFT, padx=(12, 0))
-        ToolTip(incl_sub_chk, "When adding a folder, search inside its subfolders too.")
-
-        ttk.Button(
-            manual_row,
-            text="Remove selected",
-            command=self.remove_selected,
-        ).pack(side=tk.LEFT, padx=(20, 6))
-
-        ttk.Button(
-            manual_row,
-            text="Clear list",
-            command=self.clear_files,
-        ).pack(side=tk.LEFT, padx=(0, 0))
-
-        bulk_frame = ttk.LabelFrame(root, text="Bulk folder conversion", padding=12)
-        bulk_frame.grid(row=1, sticky="ew", pady=(0, 10))
-
-        bulk_input_row = ttk.Frame(bulk_frame)
-        bulk_input_row.pack(fill=tk.X)
-
-        ttk.Label(
-            bulk_input_row,
-            text="Input folder:",
-            width=14,
-        ).pack(side=tk.LEFT)
-
-        ttk.Entry(
-            bulk_input_row,
-            textvariable=self.bulk_source_folder,
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 6))
-
-        ttk.Button(
-            bulk_input_row,
-            text="Browse",
-            command=self.choose_bulk_source_folder,
-        ).pack(side=tk.LEFT)
-
-        bulk_output_row = ttk.Frame(bulk_frame)
-        bulk_output_row.pack(fill=tk.X, pady=(8, 0))
-
-        ttk.Label(
-            bulk_output_row,
-            text="Output folder:",
-            width=14,
-        ).pack(side=tk.LEFT)
-
-        ttk.Entry(
-            bulk_output_row,
-            textvariable=self.bulk_output_folder,
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 6))
-
-        ttk.Button(
-            bulk_output_row,
-            text="Browse",
-            command=self.choose_bulk_output_folder,
-        ).pack(side=tk.LEFT)
-
-        bulk_options_row = ttk.Frame(bulk_frame)
-        bulk_options_row.pack(fill=tk.X, pady=(8, 0))
-
-        bulk_incl_sub_chk = ttk.Checkbutton(
-            bulk_options_row,
-            text="Include subfolders",
-            variable=self.include_subfolders,
-        )
-        bulk_incl_sub_chk.pack(side=tk.LEFT)
-        ToolTip(bulk_incl_sub_chk, "Search inside subfolders of the input folder.")
-
-        bulk_pres_sub_chk = ttk.Checkbutton(
-            bulk_options_row,
-            text="Preserve subfolder structure in output",
-            variable=self.preserve_subfolders,
-        )
-        bulk_pres_sub_chk.pack(side=tk.LEFT, padx=(20, 0))
-        ToolTip(bulk_pres_sub_chk, "Replicate the input folder's structure in the output directory.")
-
-        ttk.Button(
-            bulk_options_row,
-            text="Load for bulk conversion",
-            command=self.load_bulk_folder,
-        ).pack(side=tk.LEFT, padx=(20, 6))
-
-        ttk.Button(
-            bulk_options_row,
-            text="Load and convert now",
-            command=self.convert_bulk_folder_now,
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        add_folder_btn.pack(side=tk.LEFT, padx=(0, 6))
+        ToolTip(add_folder_btn, "Add every .pub file in a folder. You can add several folders.")
 
         self.cancel_scan_btn = ttk.Button(
-            bulk_options_row,
+            files_row,
             text="Cancel scan",
             command=self.cancel_scan,
             state=tk.DISABLED,
@@ -529,8 +434,25 @@ class PublisherPdfGui(tk.Tk):
         self.cancel_scan_btn.pack(side=tk.LEFT)
         ToolTip(self.cancel_scan_btn, "Stop looking for files. The current list is kept.")
 
-        list_frame = ttk.LabelFrame(root, text="Files to convert", padding=8)
-        list_frame.grid(row=2, sticky="nsew", pady=(0, 10))
+        incl_sub_chk = ttk.Checkbutton(
+            files_row,
+            text="Include subfolders",
+            variable=self.include_subfolders,
+        )
+        incl_sub_chk.pack(side=tk.LEFT, padx=(12, 0))
+        ToolTip(incl_sub_chk, "When adding a folder, search inside its subfolders too.")
+
+        ttk.Button(
+            files_row,
+            text="Clear list",
+            command=self.clear_files,
+        ).pack(side=tk.RIGHT)
+
+        ttk.Button(
+            files_row,
+            text="Remove selected",
+            command=self.remove_selected,
+        ).pack(side=tk.RIGHT, padx=(0, 6))
 
         tree_frame = ttk.Frame(list_frame)
         tree_frame.pack(fill=tk.BOTH, expand=True)
@@ -589,7 +511,7 @@ class PublisherPdfGui(tk.Tk):
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
         options = ttk.LabelFrame(root, text="PDF output options", padding=12)
-        options.grid(row=3, sticky="ew", pady=(0, 10))
+        options.grid(row=1, sticky="ew", pady=(0, 10))
 
         output_row = ttk.Frame(options)
         output_row.pack(fill=tk.X)
@@ -606,13 +528,13 @@ class PublisherPdfGui(tk.Tk):
 
         chosen_folder_radio = ttk.Radiobutton(
             output_row,
-            text="Save all PDFs in this folder:",
+            text="Save PDFs in this folder:",
             variable=self.output_mode,
             value="chosen_folder",
             command=self._sync_output_controls,
         )
         chosen_folder_radio.pack(side=tk.LEFT, padx=(20, 6))
-        ToolTip(chosen_folder_radio, "All PDFs will be saved into the single folder chosen below.")
+        ToolTip(chosen_folder_radio, "PDFs will be saved in the folder you choose here.")
 
         self.output_entry = ttk.Entry(
             output_row,
@@ -626,6 +548,18 @@ class PublisherPdfGui(tk.Tk):
             command=self.choose_output_folder,
         )
         self.browse_output_btn.pack(side=tk.LEFT, padx=(6, 0))
+
+        self.preserve_subfolders_chk = ttk.Checkbutton(
+            output_row,
+            text="Keep subfolder structure",
+            variable=self.preserve_subfolders,
+        )
+        self.preserve_subfolders_chk.pack(side=tk.LEFT, padx=(12, 0))
+        ToolTip(
+            self.preserve_subfolders_chk,
+            "Recreate the subfolders of each folder you added inside the output "
+            "folder. If unchecked, all PDFs go directly in the output folder.",
+        )
 
         format_row = ttk.Frame(options)
         format_row.pack(fill=tk.X, pady=(10, 0))
@@ -753,7 +687,7 @@ class PublisherPdfGui(tk.Tk):
         ToolTip(pdfa_chk, "Create a PDF/A compliant document suitable for long-term archiving.")
 
         action_row = ttk.Frame(root)
-        action_row.grid(row=4, sticky="ew", pady=(0, 8))
+        action_row.grid(row=2, sticky="ew", pady=(0, 8))
 
         self.start_btn = ttk.Button(
             action_row,
@@ -823,7 +757,7 @@ class PublisherPdfGui(tk.Tk):
             ).pack(side=tk.RIGHT, padx=(0, 0))
 
         progress_frame = ttk.Frame(root)
-        progress_frame.grid(row=5, sticky="ew", pady=(0, 10))
+        progress_frame.grid(row=3, sticky="ew", pady=(0, 10))
 
         self.progress = ttk.Progressbar(
             progress_frame,
@@ -840,7 +774,7 @@ class PublisherPdfGui(tk.Tk):
         ).pack(side=tk.RIGHT, padx=(10, 0))
 
         log_frame = ttk.LabelFrame(root, text="Log", padding=8)
-        log_frame.grid(row=6, sticky="nsew")
+        log_frame.grid(row=4, sticky="nsew")
 
         self.log = tk.Text(
             log_frame,
@@ -910,6 +844,7 @@ class PublisherPdfGui(tk.Tk):
         state = tk.NORMAL if self.output_mode.get() == "chosen_folder" else tk.DISABLED
         self.output_entry.configure(state=state)
         self.browse_output_btn.configure(state=state)
+        self.preserve_subfolders_chk.configure(state=state)
 
     _MAX_LOG_PANEL_LINES = 5000
 
@@ -1127,11 +1062,15 @@ class PublisherPdfGui(tk.Tk):
         if self._list_is_locked():
             return
 
-        folder = filedialog.askdirectory(title="Select folder containing Publisher files")
+        folder = filedialog.askdirectory(
+            title="Select folder containing Publisher files",
+            initialdir=self.last_source_folder.get() or None,
+        )
 
         if not folder:
             return
 
+        self.last_source_folder.set(folder)
         self._start_scan(FolderScan([Path(folder).resolve()], self.include_subfolders.get()))
 
     def _start_scan(self, scan: FolderScan) -> None:
@@ -1201,10 +1140,6 @@ class PublisherPdfGui(tk.Tk):
 
         if errors:
             messagebox.showerror("Folder scan error", "Could not scan:\n\n" + "\n\n".join(errors))
-
-        if scan.bulk_output is not None:
-            self._finish_bulk_load(scan, found, failed=bool(errors))
-            return
 
         added = scan.already_added + sum(self._add_checked_path(path, folder) for path, folder in found)
         self.status_text.set(f"Added {added} file(s)." if added else "No new .pub files were added.")
@@ -1282,133 +1217,6 @@ class PublisherPdfGui(tk.Tk):
             self.output_folder.set(folder)
             self.output_mode.set("chosen_folder")
             self._sync_output_controls()
-
-    def choose_bulk_source_folder(self) -> None:
-        folder = filedialog.askdirectory(title="Select folder containing Publisher files")
-
-        if folder:
-            self.bulk_source_folder.set(folder)
-
-    def choose_bulk_output_folder(self) -> None:
-        folder = filedialog.askdirectory(title="Select folder for converted PDFs")
-
-        if folder:
-            self.bulk_output_folder.set(folder)
-
-    # -----------------------------------------------------------------------
-    # Bulk folder conversion
-    # -----------------------------------------------------------------------
-
-    def load_bulk_folder(self, convert_when_done: bool = False) -> None:
-        """
-        Load every .pub file from the chosen input folder and configure the app
-        to save PDFs into the chosen output folder. The folder is scanned in
-        the background; the current list is replaced only if that succeeds.
-        """
-        if self._list_is_locked():
-            return
-
-        source_raw = self.bulk_source_folder.get().strip()
-        output_raw = self.bulk_output_folder.get().strip()
-
-        if not source_raw:
-            messagebox.showerror(
-                "Input folder required",
-                "Choose the folder containing your .pub files.",
-            )
-            return
-
-        if not output_raw:
-            messagebox.showerror(
-                "Output folder required",
-                "Choose the folder where PDFs should be saved.",
-            )
-            return
-
-        try:
-            source_folder = Path(source_raw).expanduser().resolve()
-            output_folder = Path(output_raw).expanduser().resolve()
-        except Exception as exc:
-            messagebox.showerror(
-                "Folder error",
-                f"Could not read one of the selected folders:\n\n{exc}",
-            )
-            return
-
-        if not source_folder.exists() or not source_folder.is_dir():
-            messagebox.showerror(
-                "Invalid input folder",
-                "The selected input folder does not exist or is not a folder.",
-            )
-            return
-
-        try:
-            output_folder.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
-            messagebox.showerror(
-                "Output folder error",
-                f"Could not create the output folder:\n\n{exc}",
-            )
-            return
-
-        if normalize_key(source_folder) == normalize_key(output_folder):
-            answer = messagebox.askyesno(
-                "Same folder selected",
-                "The input and output folders are the same.\n\n"
-                "This is allowed, but for bulk conversion you probably want "
-                "a different output folder.\n\n"
-                "Continue anyway?",
-            )
-
-            if not answer:
-                return
-
-        self._start_scan(
-            FolderScan(
-                [source_folder],
-                self.include_subfolders.get(),
-                bulk_output=output_folder,
-                convert_when_done=convert_when_done,
-            )
-        )
-
-    def _finish_bulk_load(self, scan: FolderScan, found: list[tuple[Path, Path]], failed: bool) -> None:
-        source_folder = scan.folders[0]
-
-        if failed:
-            self.status_text.set("Bulk folder not loaded. The file list is unchanged.")
-            return
-
-        if not found:
-            self.status_text.set("No .pub files found. The file list is unchanged.")
-            messagebox.showinfo(
-                "No files found",
-                "No .pub files were found in the selected input folder.",
-            )
-            return
-
-        self._clear_list()
-        added = sum(self._add_checked_path(path, folder) for path, folder in found)
-
-        self.output_mode.set("chosen_folder")
-        self.output_folder.set(str(scan.bulk_output))
-        self._sync_output_controls()
-
-        self.status_text.set(f"Loaded {added} .pub file(s) for bulk conversion.")
-        self.log_line("--- Bulk folder loaded ---")
-        self.log_line(f"Input folder: {source_folder}")
-        self.log_line(f"Output folder: {scan.bulk_output}")
-        self.log_line(f"Include subfolders: {'ON' if scan.include_subfolders else 'OFF'}")
-        self.log_line(
-            f"Preserve subfolder structure: "
-            f"{'ON' if self.preserve_subfolders.get() else 'OFF'}"
-        )
-
-        if scan.convert_when_done:
-            self.start_conversion()
-
-    def convert_bulk_folder_now(self) -> None:
-        self.load_bulk_folder(convert_when_done=True)
 
     # -----------------------------------------------------------------------
     # Conversion settings

@@ -18,9 +18,9 @@ The default, **Automatic**, uses Publisher when it's installed and LibreOffice o
 ## Features
 
 - Convert individual `.pub` files or entire folders.
-- Include subfolders when adding folders or loading bulk source folders.
+- Include subfolders when adding folders.
 - Save PDFs beside each `.pub` file or in a chosen output folder.
-- Preserve subfolder structure for bulk folder conversion.
+- Keep each added folder's subfolder structure in the output folder.
 - Sort the file list by clicking on the column headers.
 - Overwrite existing PDFs, automatically create unique filenames, or skip files that already have a PDF (`--skip-existing`, or the **Skip files that already have a PDF** option). The app remembers which `.pub` each PDF came from, so files that share a name are never mistaken for one another; if it can't tell, it converts the file again under a new name. Each PDF is written to a temporary file first and only moved into place once it's complete, so a failed conversion never destroys an existing PDF or leaves a half-written one behind.
 - Choose PDF quality intent and Publisher print style.
@@ -74,16 +74,14 @@ python main.py
 
 ### Workflow
 
-1. Add individual Publisher files with **Add .pub files**.
-2. Or add a folder of files with **Add folder** and enable **Include subfolders**.
-3. Choose where PDF files should be saved:
+1. Add files with **Add .pub files**, or whole folders with **Add folder**. **Include subfolders** searches inside them too. Folders are scanned in the background, and **Cancel scan** stops a scan.
+2. Choose where PDF files should be saved:
    - Beside each `.pub` file
-   - In a single output folder
-4. Optionally load a bulk source folder and output folder for batch conversion. The folder is scanned in the background (**Cancel scan** stops it), and your current list is replaced only once files are found.
-5. Select desired output options (converter, quality, print style, PDF/A, etc.).
-6. Check **Open folder when finished** if you want to automatically view the results.
-7. Click **Convert to PDF** to start. You can Pause/Resume or Stop the conversion at any time.
-8. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
+   - In an output folder. **Keep subfolder structure** recreates the subfolders of each folder you added; turn it off to put every PDF directly in the output folder.
+3. Select desired output options (converter, quality, print style, PDF/A, etc.).
+4. Check **Open folder when finished** if you want to automatically view the results.
+5. Click **Convert to PDF** to start. This converts every file in the list, so use **Clear list** before starting a different batch. You can Pause/Resume or Stop the conversion at any time.
+6. Use the **🌓 Theme** button to cycle available themes (`darkly`, `flatly`, `litera`, `minty`, `solar`, `superhero`) when `ttkbootstrap` is active, or switch light/dark mode when `sv-ttk` is active.
 
 ### Command line
 
@@ -176,7 +174,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 ## Notes
 
 - The Publisher engine uses late-bound COM automation through `pywin32`. The LibreOffice engine runs `soffice --headless --convert-to pdf` with its own dedicated LibreOffice profile, so it works even while you have LibreOffice open.
-- Bulk mode can preserve the original folder hierarchy inside the chosen output folder.
+- Files added one at a time have no folder structure to keep, so their PDFs go directly in the output folder.
 - If overwriting is disabled, duplicate output filenames are made unique automatically.
 - Settings and the persistent log file are stored per-user under `%LOCALAPPDATA%\pub_to_pdf_convert\` (`settings.json` and `log.txt`, rotated to `log.txt.old` once it exceeds 2 MB). `converted.sqlite3`, in the same folder, records which `.pub` each PDF came from; deleting it is safe.
 

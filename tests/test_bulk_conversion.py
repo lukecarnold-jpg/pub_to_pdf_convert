@@ -142,7 +142,7 @@ class ScanCancelTests(TempFolderTestCase):
 
 
 @unittest.skipIf(gui is None, "tkinter is not available")
-class GuiBulkLoadTests(TempFolderTestCase):
+class GuiFolderScanTests(TempFolderTestCase):
     # One window is shared by every test: creating a second Tk window after
     # destroying the first can hang Tk itself on macOS.
     @classmethod
@@ -188,8 +188,9 @@ class GuiBulkLoadTests(TempFolderTestCase):
 
         self.source = self.root / "in"
         self.source.mkdir()
-        self.app.bulk_source_folder.set(str(self.source))
-        self.app.bulk_output_folder.set(str(self.root / "out"))
+        chooser = mock.patch.object(gui.filedialog, "askdirectory", return_value=str(self.source))
+        self.ask_folder = chooser.start()
+        self.addCleanup(chooser.stop)
 
     def wait_until(self, condition):
         deadline = time.monotonic() + 10
@@ -217,33 +218,70 @@ class GuiBulkLoadTests(TempFolderTestCase):
         # Only the list and log may give up space when the window is short.
         root = self.app.winfo_children()[0]
         stretchy = {row for row in range(root.grid_size()[1]) if root.rowconfigure(row)["weight"]}
-        self.assertEqual(stretchy, {2, 6})
+        self.assertEqual(stretchy, {0, 4})
         self.assertNotIn(self.app.start_btn.master.grid_info()["row"], stretchy)
         self.assertNotIn(self.app.progress.master.grid_info()["row"], stretchy)
 
-    def test_successful_load_replaces_the_list(self):
+    def test_adding_a_folder_keeps_the_list_and_adds_to_it(self):
         files = [self.make_pub("a/x.pub"), self.make_pub("b/x.pub")]
-        self.app.load_bulk_folder()
+        self.app.add_folder()
         self.assertEqual(self.app.files, [self.old])  # still scanning
         self.finish_scan()
 
-        self.assertEqual(self.app.files, files)
-        self.assertEqual(self.app.output_folder.get(), str(self.root / "out"))
-        self.assertEqual(set(self.app.file_source_roots.values()), {self.source})
+        self.assertEqual(self.app.files, [self.old, *files])
+        roots = [self.app.file_source_roots[converter.normalize_key(f)] for f in files]
+        self.assertEqual(roots, [self.source, self.source])
+
+    def test_added_folder_is_converted_into_the_output_folder_with_its_structure(self):
+        """The whole job the separate bulk section used to do."""
+        self.app.clear_files()
+        self.make_pub("a/x.pub"), self.make_pub("b/x.pub")
+        self.app.add_folder()
+        self.finish_scan()
+        out = self.root / "out"
+        self.app.output_mode.set("chosen_folder")
+        self.app.output_folder.set(str(out))
+
+        def convert(source, target, *_args, **_kwargs):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(source), encoding="utf-8")
+
+        for keep, expected in ((True, ["a/x.pdf", "b/x.pdf"]), (False, ["x (2).pdf", "x.pdf"])):
+            with self.subTest(keep_structure=keep):
+                for pdf in list(out.rglob("*.pdf")):
+                    pdf.unlink()
+                self.app.preserve_subfolders.set(keep)
+                with mock.patch.object(gui, "resolve_engine"), \
+                     mock.patch.object(converter, "resolve_engine", return_value=converter.ENGINE_LIBREOFFICE), \
+                     mock.patch.object(converter, "convert_one_file_with_timeout", side_effect=convert):
+                    self.app.start_conversion()
+                    self.wait_until(lambda: self.app.worker is None)
+                self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.rglob("*.pdf")), expected)
+
+    def test_structure_option_only_applies_to_an_output_folder(self):
+        for mode, state in (("same_folder", "disabled"), ("chosen_folder", "normal")):
+            self.app.output_mode.set(mode)
+            self.app._sync_output_controls()
+            self.assertEqual(str(self.app.preserve_subfolders_chk.cget("state")), state)
+
+    def test_add_folder_reopens_where_it_was_last_used(self):
+        self.app.add_folder()
+        self.finish_scan()
+        self.app.add_folder()
+        self.finish_scan()
+        self.assertEqual(self.ask_folder.call_args.kwargs["initialdir"], str(self.source))
 
     def test_empty_folder_keeps_the_list(self):
-        self.app.load_bulk_folder()
+        self.app.add_folder()
         self.finish_scan()
         self.assertEqual(self.app.files, [self.old])
-        self.assertEqual(self.app.output_mode.get(), "same_folder")
 
     def test_unreadable_folder_keeps_the_list(self):
         with mock.patch.object(gui, "iter_pub_files", side_effect=PermissionError("denied")):
-            self.app.convert_bulk_folder_now()
+            self.app.add_folder()
             self.finish_scan()
         self.boxes.showerror.assert_called_once()
         self.assertEqual(self.app.files, [self.old])
-        self.assertIsNone(self.app.worker)
 
     def test_cancel_works_while_the_folder_is_stuck(self):
         release = threading.Event()
@@ -254,9 +292,8 @@ class GuiBulkLoadTests(TempFolderTestCase):
             release.wait(10)
             return iter([new])
 
-        with mock.patch.object(gui, "iter_pub_files", side_effect=stuck_scan), \
-             mock.patch.object(self.app, "start_conversion") as start:
-            self.app.convert_bulk_folder_now()
+        with mock.patch.object(gui, "iter_pub_files", side_effect=stuck_scan):
+            self.app.add_folder()
             self.app.update()
             self.assertEqual(str(self.app.start_btn.cget("state")), "disabled")
             self.app.clear_files()  # refused while scanning
@@ -266,21 +303,12 @@ class GuiBulkLoadTests(TempFolderTestCase):
             time.sleep(0.2)
             self.app.update()
 
-        start.assert_not_called()
         self.assertEqual(self.app.files, [self.old])
 
     def test_result_of_a_cancelled_scan_is_ignored(self):
-        scan = gui.FolderScan([self.source], True, bulk_output=self.root / "out")
+        scan = gui.FolderScan([self.source], True)
         self.app._finish_scan(scan, [(self.make_pub("new.pub"), self.source)], [])
         self.assertEqual(self.app.files, [self.old])
-
-    def test_load_and_convert_starts_after_the_scan(self):
-        self.make_pub("new.pub")
-        with mock.patch.object(self.app, "start_conversion") as start:
-            self.app.convert_bulk_folder_now()
-            start.assert_not_called()
-            self.finish_scan()
-        start.assert_called_once_with()
 
     def test_dropping_several_folders_and_a_file_adds_them_all(self):
         self.make_pub("a/x.pub"), self.make_pub("b/y.pub")

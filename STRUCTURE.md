@@ -127,10 +127,10 @@ LibreOffice or tkinter is needed; the GUI tests are skipped without a display.
 | `test_libreoffice_integration.py` | A real LibreOffice; skipped if not installed |
 | `test_cli.py` | Command-line options, output and exit codes |
 | `test_app_settings.py` | Validation of saved settings |
-| `test_bulk_conversion.py` | "Skip existing", and bulk loading in the GUI |
+| `test_bulk_conversion.py` | "Skip existing", folder scans, and adding folders in the GUI |
 | `test_review_fixes.py` | Regressions from the December 2026 review |
 
-Only bulk loading and folder scans are tested in `gui.py`, and real Publisher conversions can
+Only the window size, adding folders and converting them are tested in `gui.py`, and real Publisher conversions can
 only be checked by hand on Windows.
 
 ## Where to make common changes
