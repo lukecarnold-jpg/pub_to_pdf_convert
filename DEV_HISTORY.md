@@ -184,6 +184,18 @@ Work on the `improve-build-script` branch (pull request #2).
   `requirements.txt`, and added Python 3.14 to the test matrix.
 - Added `STRUCTURE.md`, describing the code layout and conversion flow.
 
+Follow-up, on the `fix-bulk-conversion` branch, after v1.2.0 was published as a
+pre-release:
+
+- "Skip existing" could silently miss a file: when two files with the same name
+  went to one folder, the second was taken as already converted. The app now
+  records which `.pub` each PDF came from (`OutputRecord`), and converts
+  whenever it can't be sure.
+- Bulk loading scans in the background, can be cancelled, and keeps the current
+  list unless the scan finds files. This replaces the UI-thread scan noted above.
+- Added `tests/test_bulk_conversion.py`, with the first GUI tests, and stopped
+  the CLI tests writing to the real app data folder.
+
 **Still to check on Windows with real Publisher:** the process tracking, the
 `Close` change, and reuse mode. Microsoft's reference says `Open` works only in
 a new Publisher instance, and that closing the active publication in the

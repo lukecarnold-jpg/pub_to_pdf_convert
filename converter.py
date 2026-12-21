@@ -17,12 +17,14 @@ import os
 import queue
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
@@ -165,6 +167,7 @@ def iter_pub_files(
     folder: Path,
     recursive: bool,
     on_error: Callable[[OSError], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> Iterable[Path]:
     """
     Yield .pub files from a folder.
@@ -174,7 +177,16 @@ def iter_pub_files(
     When recursing, a subfolder that can't be read (e.g. access denied) is
     reported to on_error and skipped rather than aborting the whole scan.
     An unreadable top-level folder still raises.
+
+    should_stop is checked for each folder; once it returns True the scan
+    raises CancelledError.
     """
+    def check_stop() -> None:
+        if should_stop is not None and should_stop():
+            raise CancelledError()
+
+    check_stop()
+
     if recursive:
         def walk_error(exc: OSError) -> None:
             if exc.filename is not None and normalize_key(Path(exc.filename)) == normalize_key(folder):
@@ -183,11 +195,11 @@ def iter_pub_files(
             if on_error is not None:
                 on_error(exc)
 
-        paths = [
-            Path(dirpath) / name
-            for dirpath, _dirnames, filenames in os.walk(folder, onerror=walk_error)
-            for name in filenames
-        ]
+        paths = []
+
+        for dirpath, _dirnames, filenames in os.walk(folder, onerror=walk_error):
+            check_stop()
+            paths.extend(Path(dirpath) / name for name in filenames)
     else:
         paths = [path for path in folder.iterdir() if path.is_file()]
 
@@ -329,6 +341,98 @@ def target_pdf_path(
         return base
 
     return make_unique_path(base, used_output_keys, check_disk=not settings.overwrite_existing)
+
+
+class OutputRecord:
+    """
+    Remembers which .pub file each PDF was made from.
+
+    "Skip existing" needs this: when two files are both called x.pub, finding
+    an x.pdf doesn't say which of them it came from. The record is a small
+    SQLite database, saved after every file. If it can't be used, the current
+    run is still tracked in memory.
+
+    Use it from one thread only.
+    """
+
+    def __init__(self, path: Path | None = None):
+        self._sources: dict[str, str] = {}  # this run: PDF key -> source key
+        self._db: sqlite3.Connection | None = None
+
+        if path is None:
+            return
+
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._db = sqlite3.connect(path)
+            self._db.execute("CREATE TABLE IF NOT EXISTS outputs (pdf TEXT PRIMARY KEY, source TEXT NOT NULL)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS outputs_source ON outputs (source)")
+            self._db.commit()
+        except (OSError, sqlite3.Error) as exc:
+            self._stop_saving(exc)
+
+    def _stop_saving(self, exc: Exception) -> None:
+        logger.warning("Could not use the record of converted files: %s", exc)
+        self.close()
+
+    def _query(self, sql: str, value: str) -> list[str]:
+        if self._db is None:
+            return []
+
+        try:
+            return [row[0] for row in self._db.execute(sql, (value,))]
+        except sqlite3.Error as exc:
+            self._stop_saving(exc)
+            return []
+
+    def source_key_for(self, pdf: Path) -> str | None:
+        """The key of the .pub a PDF was made from, or None if unknown."""
+        key = normalize_key(pdf)
+
+        if key in self._sources:
+            return self._sources[key]
+
+        rows = self._query("SELECT source FROM outputs WHERE pdf = ?", key)
+        return rows[0] if rows else None
+
+    def existing_pdf_for(self, source_pub: Path, folder: Path) -> Path | None:
+        """A PDF in folder that was made from source_pub and still exists."""
+        source_key = normalize_key(source_pub)
+        folder_key = normalize_key(folder)
+        pdf_keys = self._query("SELECT pdf FROM outputs WHERE source = ? ORDER BY pdf", source_key)
+        pdf_keys += [pdf for pdf, source in self._sources.items() if source == source_key]
+
+        for pdf_key in pdf_keys:
+            pdf = Path(pdf_key)
+
+            # Checked again because this run may have replaced that PDF.
+            if (
+                normalize_key(pdf.parent) == folder_key
+                and self.source_key_for(pdf) == source_key
+                and pdf.exists()
+            ):
+                # Keys are lower case on Windows; show the name as it is on disk.
+                return folder / pdf.resolve().name
+
+        return None
+
+    def add(self, source_pub: Path, pdf: Path) -> None:
+        row = (normalize_key(pdf), normalize_key(source_pub))
+        self._sources[row[0]] = row[1]
+
+        if self._db is None:
+            return
+
+        try:
+            self._db.execute("INSERT OR REPLACE INTO outputs (pdf, source) VALUES (?, ?)", row)
+            self._db.commit()
+        except sqlite3.Error as exc:
+            self._stop_saving(exc)
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+            self._db = None
 
 
 def format_exception(exc: BaseException) -> str:
@@ -1176,14 +1280,59 @@ class ConversionWorker(threading.Thread):
         ui_queue: queue.Queue,
         cancel_event: threading.Event,
         pause_event: threading.Event,
+        record_path: Path | None = None,
     ):
         super().__init__(daemon=True)
+        # Where to remember which .pub each PDF came from (see OutputRecord).
+        self.record_path = record_path
         self.files = files
         self.source_roots = source_roots
         self.settings = settings
         self.ui_queue = ui_queue
         self.cancel_event = cancel_event
         self.pause_event = pause_event
+
+    def _count_expected_outputs(self) -> Counter[str]:
+        """How many files in this batch would like each PDF path."""
+        counts: Counter[str] = Counter()
+
+        for source_pub in self.files:
+            try:
+                root = self.source_roots.get(normalize_key(source_pub))
+                counts[normalize_key(expected_pdf_path(source_pub, self.settings, root))] += 1
+            except (OSError, RuntimeError, ValueError):
+                pass  # Reported when the file's own turn comes.
+
+        return counts
+
+    def _find_existing_pdf(
+        self,
+        source_pub: Path,
+        source_root: Path | None,
+        record: OutputRecord,
+        expected_counts: Counter[str],
+    ) -> Path | None:
+        """
+        The PDF an earlier run made from this file, or None if it still needs
+        converting. When unsure whose PDF it is, convert: an extra PDF is
+        better than a file that was silently missed.
+        """
+        expected = expected_pdf_path(source_pub, self.settings, source_root)
+        recorded = record.existing_pdf_for(source_pub, expected.parent)
+
+        if recorded is not None:
+            return recorded
+
+        # A PDF with no record (made by an older version or another program)
+        # is taken to be this file's only if no other file here could own it.
+        if (
+            expected.exists()
+            and record.source_key_for(expected) is None
+            and expected_counts[normalize_key(expected)] == 1
+        ):
+            return expected
+
+        return None
 
     def emit(self, kind: str, *payload) -> None:
         self.ui_queue.put((kind, *payload))
@@ -1209,8 +1358,10 @@ class ConversionWorker(threading.Thread):
         failed = 0
         used_output_keys: set[str] = set()
         session = PublisherSession() if uses_publisher and self.settings.reuse_publisher else None
+        record = OutputRecord(self.record_path)
 
         try:
+            expected_counts = self._count_expected_outputs() if self.settings.skip_existing else Counter()
             self.emit("progress_setup", len(self.files))
 
             for index, source_pub in enumerate(self.files, start=1):
@@ -1226,9 +1377,10 @@ class ConversionWorker(threading.Thread):
                     source_root = self.source_roots.get(normalize_key(source_pub))
 
                     if self.settings.skip_existing:
-                        existing = expected_pdf_path(source_pub, self.settings, source_root)
+                        existing = self._find_existing_pdf(source_pub, source_root, record, expected_counts)
 
-                        if existing.exists():
+                        if existing is not None:
+                            used_output_keys.add(normalize_key(existing))
                             self._report(source_pub, STATUS_SKIPPED, existing)
                             self.emit("log", f"  SKIPPED (PDF already exists): {source_pub}")
                             continue
@@ -1256,6 +1408,7 @@ class ConversionWorker(threading.Thread):
                         session=session,
                     )
 
+                    record.add(source_pub, target_pdf)
                     succeeded += 1
                     self._report(source_pub, STATUS_DONE, target_pdf)
                     self.emit("log", f"  OK: {target_pdf}")
@@ -1288,6 +1441,8 @@ class ConversionWorker(threading.Thread):
             self.emit("done", succeeded, failed, True)
 
         finally:
+            record.close()
+
             if session is not None:
                 session.close()
 

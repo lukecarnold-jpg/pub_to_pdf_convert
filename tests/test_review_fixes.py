@@ -188,6 +188,11 @@ class CliTests(unittest.TestCase):
         converter.publisher_installed = lambda: True
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
+        # Keep the log and conversion record out of the real app data folder.
+        for name, value in (("app_data_dir", self.root / "appdata"), ("output_record_path", self.root / "appdata" / "r.sqlite3")):
+            patcher = mock.patch.object(cli, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         (self.root / "good.pub").write_text("x")
 
     def tearDown(self):

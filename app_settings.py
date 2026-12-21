@@ -79,3 +79,8 @@ def app_data_dir() -> Path:
     else:
         base = os.path.expanduser("~")
     return Path(base) / "pub_to_pdf_convert"
+
+
+def output_record_path() -> Path:
+    """Database of which .pub file each PDF was made from."""
+    return app_data_dir() / "converted.sqlite3"

@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from app_settings import app_data_dir
+from app_settings import app_data_dir, output_record_path
 
 from converter import (
     ENGINE_AUTO,
@@ -303,7 +303,15 @@ def run(argv: list[str]) -> int:
 
         events: queue.Queue = queue.Queue()
         cancel_event = threading.Event()
-        worker = ConversionWorker(files, source_roots, settings, events, cancel_event, threading.Event())
+        worker = ConversionWorker(
+            files,
+            source_roots,
+            settings,
+            events,
+            cancel_event,
+            threading.Event(),
+            record_path=output_record_path(),
+        )
         worker.start()
 
         summary = None
