@@ -201,10 +201,25 @@ class GuiBulkLoadTests(TempFolderTestCase):
     def finish_scan(self):
         self.wait_until(lambda: self.app._scan is None)
 
-    def test_window_opens_wide_enough_for_every_option(self):
-        self.app.update_idletasks()
-        needed = min(self.app.winfo_reqwidth(), self.app.winfo_screenwidth())
-        self.assertGreaterEqual(self.app.minsize()[0], needed)
+    def test_window_is_large_enough_for_its_content_and_fits_the_screen(self):
+        for screen in ((1920, 1080), (1366, 768)):
+            with self.subTest(screen=screen), \
+                 mock.patch.object(self.app, "winfo_screenwidth", return_value=screen[0]), \
+                 mock.patch.object(self.app, "winfo_screenheight", return_value=screen[1]):
+                self.app._fit_to_content()
+                width, height = self.app.minsize()
+                self.assertGreaterEqual(width, min(self.app.winfo_reqwidth(), screen[0]))
+                self.assertGreaterEqual(height, min(self.app.winfo_reqheight(), screen[1] - 120))
+                self.assertLessEqual(width, screen[0])
+                self.assertLess(height, screen[1])
+
+    def test_controls_stay_visible_on_a_small_screen(self):
+        # Only the list and log may give up space when the window is short.
+        root = self.app.winfo_children()[0]
+        stretchy = {row for row in range(root.grid_size()[1]) if root.rowconfigure(row)["weight"]}
+        self.assertEqual(stretchy, {2, 6})
+        self.assertNotIn(self.app.start_btn.master.grid_info()["row"], stretchy)
+        self.assertNotIn(self.app.progress.master.grid_info()["row"], stretchy)
 
     def test_successful_load_replaces_the_list(self):
         files = [self.make_pub("a/x.pub"), self.make_pub("b/x.pub")]

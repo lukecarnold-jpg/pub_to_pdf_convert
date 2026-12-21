@@ -198,6 +198,11 @@ pre-release:
 - Added `tests/test_bulk_conversion.py`, with the first GUI tests, and stopped
   the CLI tests writing to the real app data folder.
 
+After v1.2.1: the window's height is also fitted to its content and the screen,
+and only the file list and log shrink when space is short. Before, the progress
+bar and log could be hidden at the opening size, and the Convert button too on a
+768-pixel-high screen.
+
 **Still to check on Windows with real Publisher:** the process tracking, the
 `Close` change, and reuse mode. Microsoft's reference says `Open` works only in
 a new Publisher instance, and that closing the active publication in the
