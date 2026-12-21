@@ -4,7 +4,7 @@
 
 A desktop and command-line tool that converts Microsoft Publisher `.pub` files into `.pdf` files — one at a time or whole archives at once.
 
-Microsoft is retiring Publisher (support ends October 2026, and it's being removed from Microsoft 365), so `.pub` files are becoming hard to open. This tool converts them to PDF while you still can: with Microsoft Publisher itself for the most faithful results, or with free LibreOffice on machines that no longer have Publisher.
+Microsoft ended support for Publisher in October 2026, so `.pub` files are becoming hard to open. This tool converts them to PDF while you still can: with Microsoft Publisher itself for the most faithful results, or with free LibreOffice on machines that no longer have Publisher.
 
 ### Conversion engines
 
@@ -22,7 +22,7 @@ The default, **Automatic**, uses Publisher when it's installed and LibreOffice o
 - Save PDFs beside each `.pub` file or in a chosen output folder.
 - Preserve subfolder structure for bulk folder conversion.
 - Sort the file list by clicking on the column headers.
-- Overwrite existing PDFs or automatically create unique filenames. Each PDF is written to a temporary file first and only moved into place once it's complete, so a failed conversion never destroys an existing PDF or leaves a half-written one behind.
+- Overwrite existing PDFs, automatically create unique filenames, or skip files that already have a PDF (`--skip-existing`, or the **Skip files that already have a PDF** option). Each PDF is written to a temporary file first and only moved into place once it's complete, so a failed conversion never destroys an existing PDF or leaves a half-written one behind.
 - Choose PDF quality intent and Publisher print style.
 - Optionally generate PDF/A-compliant output.
 - Optionally show the Publisher window during conversion.
@@ -98,9 +98,9 @@ pub_to_pdf_convert.exe convert C:\Archive\Publisher -r -o C:\Archive\PDF --reuse
 - Inputs can be any mix of `.pub` files and folders. `-r` includes subfolders.
 - With `-o`/`--output`, PDFs go to that folder, recreating the input folders' subfolder structure (`--flat` puts them all at the top level). Without it, each PDF is saved beside its `.pub`.
 - `--engine {auto,publisher,libreoffice}` picks the converter (default `auto`).
-- Other options mirror the app: `--overwrite`, `--intent {printing,commercial,standard,minimum}`, `--print-style` (e.g. `booklet-side-fold`), `--pdfa`, `--no-document-properties`, `--timeout SECONDS`, `--reuse-publisher`, `--show-publisher`, `-q`/`--quiet`. Run `convert --help` for the full list.
-- `--report FILE.csv` writes each file's status, PDF path and error.
-- Exit code: `0` all converted, `1` some failed, `2` usage error (e.g. no `.pub` files found), `130` stopped with Ctrl+C.
+- Other options mirror the app: `--overwrite`, `--skip-existing`, `--intent {printing,commercial,standard,minimum}`, `--print-style` (e.g. `booklet-side-fold`), `--pdfa`, `--no-document-properties`, `--timeout SECONDS`, `--reuse-publisher`, `--show-publisher`, `-q`/`--quiet`. Run `convert --help` for the full list.
+- `--report FILE.csv` writes each file's status, PDF path and error as each file finishes, so a stopped run still leaves a report.
+- Exit code: `0` every file converted or skipped; `1` some files failed, an input could not be read (for example a mistyped folder), or the report could not be written; `2` usage error (e.g. no `.pub` files found, or the report can't be created); `130` stopped with Ctrl+C.
 
 The EXE is a windowed app, so an interactive Command Prompt or PowerShell returns to the prompt immediately while output keeps printing. Batch files and Task Scheduler wait for it to finish. To wait interactively and get the exit code, use `start /wait pub_to_pdf_convert.exe convert ...` (Command Prompt) or `Start-Process -Wait` (PowerShell).
 
@@ -192,3 +192,7 @@ The workflow stamps the tag's version into the build (so the window title matche
 - `tests/` — unit tests for the conversion logic, worker and settings, runnable on any OS without Publisher or tkinter (`python -m unittest discover -s tests`).
 - `.github/workflows/tests.yml` — CI workflow that runs the test suite on every push and pull request.
 - `DEV_HISTORY.md` — a chronological record of the project's development history.
+
+## License
+
+Released under the [MIT License](LICENSE).

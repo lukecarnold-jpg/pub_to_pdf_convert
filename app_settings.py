@@ -44,6 +44,7 @@ SETTINGS_VALIDATORS = {
     "output_folder": _is_str,
     "include_subfolders": _is_bool,
     "overwrite_existing": _is_bool,
+    "skip_existing": _is_bool,
     "include_document_properties": _is_bool,
     "use_pdfa": _is_bool,
     "show_publisher_window": _is_bool,

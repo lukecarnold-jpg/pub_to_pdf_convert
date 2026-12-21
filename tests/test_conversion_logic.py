@@ -108,7 +108,7 @@ class WorkerFlowTests(unittest.TestCase):
             original_pythoncom = converter.pythoncom
             original_convert = converter.convert_one_file
 
-            def fake_convert(_src, dst, _settings):
+            def fake_convert(_src, dst, _settings, on_started=None):
                 dst.write_text("pdf", encoding="utf-8")
 
             try:
@@ -203,7 +203,7 @@ class WorkerFlowTests(unittest.TestCase):
             cancel_event = converter.threading.Event()
             pause_event = converter.threading.Event()
 
-            def stuck_convert(_src, _dst, _settings):
+            def stuck_convert(_src, _dst, _settings, on_started=None):
                 cancel_event.set()
                 time.sleep(1)
 
@@ -250,7 +250,7 @@ class TimeoutGuardTests(unittest.TestCase):
             target = root / "a.pdf"
             source.write_text("x", encoding="utf-8")
 
-            def fake_convert(_src, dst, _settings):
+            def fake_convert(_src, dst, _settings, on_started=None):
                 dst.write_text("pdf", encoding="utf-8")
 
             original_convert = converter.convert_one_file
@@ -272,7 +272,7 @@ class TimeoutGuardTests(unittest.TestCase):
             target = root / "a.pdf"
             source.write_text("x", encoding="utf-8")
 
-            def failing_convert(_src, _dst, _settings):
+            def failing_convert(_src, _dst, _settings, on_started=None):
                 raise RuntimeError("boom")
 
             original_convert = converter.convert_one_file
@@ -293,7 +293,7 @@ class TimeoutGuardTests(unittest.TestCase):
             target = root / "a.pdf"
             source.write_text("x", encoding="utf-8")
 
-            def stuck_convert(_src, _dst, _settings):
+            def stuck_convert(_src, _dst, _settings, on_started=None):
                 time.sleep(2)
 
             original_convert = converter.convert_one_file
@@ -316,7 +316,7 @@ class TimeoutGuardTests(unittest.TestCase):
 
             calls = []
 
-            def fake_convert(src, dst, _settings):
+            def fake_convert(src, dst, _settings, on_started=None):
                 calls.append((src, dst))
                 dst.write_text("pdf", encoding="utf-8")
 
@@ -337,7 +337,7 @@ class TimeoutGuardTests(unittest.TestCase):
             target = root / "a.pdf"
             source.write_text("x", encoding="utf-8")
 
-            def stuck_convert(_src, dst, _settings):
+            def stuck_convert(_src, dst, _settings, on_started=None):
                 converter.partial_pdf_path(dst).write_text("half", encoding="utf-8")
                 time.sleep(1)
 
@@ -364,7 +364,7 @@ class TimeoutGuardTests(unittest.TestCase):
 
             cancel_event = converter.threading.Event()
 
-            def stuck_convert(_src, _dst, _settings):
+            def stuck_convert(_src, _dst, _settings, on_started=None):
                 cancel_event.set()
                 time.sleep(1)
 

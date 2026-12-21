@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -23,6 +24,7 @@ from converter import (
     LIBREOFFICE_IGNORED_OPTIONS,
     STATUS_DONE,
     STATUS_FAILED,
+    STATUS_SKIPPED,
     STATUS_TIMED_OUT,
     INTENT_CHOICES,
     MAX_TIMEOUT_SECONDS,
@@ -170,6 +172,20 @@ def resource_path(relative_path: str) -> Path:
     return Path(base_path) / relative_path
 
 
+class _LogFileHandler(logging.Handler):
+    """Sends warnings from the converter to the app's log file."""
+
+    def __init__(self, app: "PublisherPdfGui") -> None:
+        super().__init__(level=logging.WARNING)
+        self._app = app
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._app.log_to_file(record.getMessage())
+        except Exception:
+            pass
+
+
 class ToolTip:
     """A simple tooltip implementation for tkinter widgets with Windows 11 styling."""
 
@@ -269,6 +285,7 @@ class PublisherPdfGui(tk.Tk):
 
         self.include_subfolders = tk.BooleanVar(value=True)
         self.overwrite_existing = tk.BooleanVar(value=False)
+        self.skip_existing = tk.BooleanVar(value=False)
         self.include_document_properties = tk.BooleanVar(value=True)
         self.use_pdfa = tk.BooleanVar(value=False)
         self.show_publisher_window = tk.BooleanVar(value=False)
@@ -295,6 +312,7 @@ class PublisherPdfGui(tk.Tk):
         self.total_paused_time = 0.0
 
         self._prepare_log_file()
+        logging.getLogger("pub_to_pdf_convert").addHandler(_LogFileHandler(self))
         self._load_saved_settings()
 
         self._build_ui()
@@ -629,9 +647,19 @@ class PublisherPdfGui(tk.Tk):
             checks,
             text="Overwrite existing PDFs",
             variable=self.overwrite_existing,
+            command=self._on_overwrite_toggled,
         )
         overwrite_chk.pack(side=tk.LEFT)
         ToolTip(overwrite_chk, "Replace existing PDFs. If unchecked, new files will be numbered automatically.")
+
+        skip_chk = ttk.Checkbutton(
+            checks,
+            text="Skip files that already have a PDF",
+            variable=self.skip_existing,
+            command=self._on_skip_toggled,
+        )
+        skip_chk.pack(side=tk.LEFT, padx=(20, 0))
+        ToolTip(skip_chk, "Leave alone any file whose PDF already exists. Useful for re-running an archive.")
 
         incl_props_chk = ttk.Checkbutton(
             checks,
@@ -813,6 +841,14 @@ class PublisherPdfGui(tk.Tk):
 
         apply_sv_ttk_theme("light" if current_theme == "dark" else "dark")
         self._apply_theme_colors()
+
+    def _on_overwrite_toggled(self) -> None:
+        if self.overwrite_existing.get():
+            self.skip_existing.set(False)
+
+    def _on_skip_toggled(self) -> None:
+        if self.skip_existing.get():
+            self.overwrite_existing.set(False)
 
     def is_conversion_running(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
@@ -1031,31 +1067,31 @@ class PublisherPdfGui(tk.Tk):
         if not folder:
             return
 
-        added = self._add_folder_contents(Path(folder).resolve())
+        self._scan_folder(Path(folder).resolve())
 
-        if added is not None:
-            self.status_text.set(f"Added {added} file(s) from folder.")
+    def _scan_folder(self, source_folder: Path) -> None:
+        """
+        Find the .pub files in a folder on a background thread, so a slow or
+        network folder can't freeze the window. The results come back on the
+        UI queue and are added in _drain_ui_queue.
+        """
+        include_subfolders = self.include_subfolders.get()
+        name = source_folder.name or str(source_folder)
+        self.status_text.set(f"Scanning {name}...")
 
-    def _add_folder_contents(self, source_folder: Path) -> int | None:
-        """Queue every .pub in a folder. Returns the count, or None on error."""
-        added = 0
+        def report_skipped(exc: OSError) -> None:
+            self.ui_queue.put(("log", f"Skipped unreadable folder: {exc.filename} ({exc.strerror or exc})"))
 
-        try:
-            for path in iter_pub_files(
-                source_folder,
-                self.include_subfolders.get(),
-                on_error=self._log_skipped_folder,
-            ):
-                if self.add_path(path, source_root=source_folder):
-                    added += 1
-        except Exception as exc:
-            messagebox.showerror(
-                "Folder scan error",
-                f"Could not scan {source_folder}:\n\n{exc}",
-            )
-            return None
+        def scan() -> None:
+            try:
+                paths = list(iter_pub_files(source_folder, include_subfolders, on_error=report_skipped))
+            except Exception as exc:
+                self.ui_queue.put(("scan_error", str(source_folder), str(exc)))
+                return
 
-        return added
+            self.ui_queue.put(("scan_done", source_folder, paths))
+
+        threading.Thread(target=scan, daemon=True).start()
 
     def add_paths(self, paths: list[str]) -> None:
         """Queue dropped or command-line paths: .pub files and folders."""
@@ -1064,18 +1100,22 @@ class PublisherPdfGui(tk.Tk):
             return
 
         added = 0
+        folders: list[Path] = []
 
         for raw in paths:
             path = Path(raw)
 
             if path.is_dir():
-                added += self._add_folder_contents(path.resolve()) or 0
+                folders.append(path.resolve())
             elif self.add_path(path, source_root=None):
                 added += 1
 
+        for folder in folders:
+            self._scan_folder(folder)
+
         if added:
             self.status_text.set(f"Added {added} file(s).")
-        else:
+        elif not folders:
             self.status_text.set("No new .pub files were added.")
 
     def remove_selected(self) -> None:
@@ -1305,6 +1345,20 @@ class PublisherPdfGui(tk.Tk):
             )
             return None
 
+        if timeout_seconds > MAX_TIMEOUT_SECONDS:
+            messagebox.showerror(
+                "Invalid timeout",
+                f"Per-file timeout cannot be more than {MAX_TIMEOUT_SECONDS} seconds.",
+            )
+            return None
+
+        if self.overwrite_existing.get() and self.skip_existing.get():
+            messagebox.showerror(
+                "Conflicting options",
+                "Choose either Overwrite existing PDFs or Skip files that already have a PDF, not both.",
+            )
+            return None
+
         return ConversionSettings(
             output_mode=mode,
             output_folder=folder,
@@ -1318,6 +1372,7 @@ class PublisherPdfGui(tk.Tk):
             timeout_seconds=timeout_seconds,
             reuse_publisher=self.reuse_publisher.get(),
             engine=ENGINE_CHOICES[self.engine_label.get()],
+            skip_existing=self.skip_existing.get(),
         )
 
     # -----------------------------------------------------------------------
@@ -1443,10 +1498,17 @@ class PublisherPdfGui(tk.Tk):
             self._run_outputs.append(Path(output))
 
     def _open_selected_pdf(self, event=None) -> None:
-        key = self.tree.focus()
+        if event is not None:
+            # Only a double-click on a file row, not on the column headers.
+            if self.tree.identify_region(event.x, event.y) != "cell":
+                return
+            key = self.tree.identify_row(event.y)
+        else:
+            key = self.tree.focus()
+
         result = self._results.get(key)
 
-        if not result or result["status"] != STATUS_DONE:
+        if not result or result["status"] not in (STATUS_DONE, STATUS_SKIPPED):
             return
 
         pdf = Path(result["output"])
@@ -1522,6 +1584,17 @@ class PublisherPdfGui(tk.Tk):
                 elif kind == "result":
                     self._record_result(*message[1:])
 
+                elif kind == "scan_done":
+                    folder, paths = message[1], message[2]
+                    name = folder.name or str(folder)
+                    added = sum(1 for path in paths if self.add_path(path, source_root=folder))
+                    self.status_text.set(
+                        f"Added {added} file(s) from {name}." if added else f"No new .pub files in {name}."
+                    )
+
+                elif kind == "scan_error":
+                    messagebox.showerror("Folder scan error", f"Could not scan {message[1]}:\n\n{message[2]}")
+
                 elif kind == "log":
                     self.log_line(message[1])
 
@@ -1568,7 +1641,7 @@ class PublisherPdfGui(tk.Tk):
 
                     self._update_progress_info()
                     self._finish_ui()
-                    self.retry_btn.configure(state=tk.NORMAL if failed > 0 else tk.DISABLED)
+                    self._update_retry_button()
                     self.report_btn.configure(state=tk.NORMAL if self._results else tk.DISABLED)
 
                     if self._close_when_stopped:
@@ -1617,10 +1690,28 @@ class PublisherPdfGui(tk.Tk):
         self.after(1000, self._tick_progress_info)
 
     def _reset_queued_statuses(self) -> None:
-        """Files a stopped run never reached go back to Ready."""
+        """
+        Files a stopped run never reached go back to the result they had
+        before (so a failed file still shows Failed and can be retried).
+        """
         for key in self.tree.get_children():
             if self.tree.set(key, "status") == "Queued":
-                self.tree.set(key, "status", "Ready")
+                previous = self._results.get(key)
+
+                if previous:
+                    self.tree.set(key, "status", previous["status"])
+                    self.tree.set(key, "output", previous["output"] or previous["error"])
+                else:
+                    self.tree.set(key, "status", "Ready")
+
+        self._update_retry_button()
+
+    def _update_retry_button(self) -> None:
+        retryable = any(
+            self.tree.set(key, "status") in (STATUS_FAILED, STATUS_TIMED_OUT)
+            for key in self.tree.get_children()
+        )
+        self.retry_btn.configure(state=tk.NORMAL if retryable else tk.DISABLED)
 
     def _finish_ui(self) -> None:
         self.start_btn.configure(state=tk.NORMAL)
